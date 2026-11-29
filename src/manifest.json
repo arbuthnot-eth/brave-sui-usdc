@@ -1,0 +1,78 @@
+{
+  "manifest_version": 3,
+  "name": "Sui USDC",
+  "short_name": "Sui USDC",
+  "version": "0.1.0",
+  "description": "Send and receive Circle USDC on Sui with no network fee. Social login via WaaP. Multi-chain ready with Ika dWallets.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Sui USDC",
+    "default_popup": "pages/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "pages/sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "pages/onboarding.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["inpage.js", "icons/*"],
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"]
+    }
+  ],
+  "permissions": [
+    "storage",
+    "sidePanel",
+    "offscreen",
+    "tabs",
+    "alarms",
+    "windows"
+  ],
+  "host_permissions": [
+    "https://waap.xyz/*",
+    "https://*.waap.xyz/*",
+    "https://silksecure.net/*",
+    "https://*.silksecure.net/*",
+    "https://silk-wallet.com/*",
+    "https://*.silk-wallet.com/*",
+    "https://fullnode.mainnet.sui.io/*",
+    "https://fullnode.testnet.sui.io/*",
+    "https://graphql.mainnet.sui.io/*",
+    "https://graphql.testnet.sui.io/*",
+    "https://rpc-mainnet.suiscan.xyz/*",
+    "https://sui-rpc.publicnode.com/*",
+    "https://sui-mainnet-endpoint.blockvision.org/*",
+    "https://rpc.ankr.com/*",
+    "https://ika.xyz/*",
+    "https://*.ika.xyz/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; frame-src 'self' https://waap.xyz https://*.waap.xyz https://silksecure.net https://*.silksecure.net https://silk-wallet.com https://*.silk-wallet.com; connect-src 'self' https://waap.xyz https://*.waap.xyz https://silksecure.net https://*.silksecure.net https://silk-wallet.com https://*.silk-wallet.com https://fullnode.mainnet.sui.io:443 https://fullnode.mainnet.sui.io https://fullnode.testnet.sui.io:443 https://fullnode.testnet.sui.io https://graphql.mainnet.sui.io https://graphql.testnet.sui.io https://rpc-mainnet.suiscan.xyz:443 https://rpc-mainnet.suiscan.xyz https://sui-rpc.publicnode.com https://sui-mainnet-endpoint.blockvision.org https://rpc.ankr.com https://ika.xyz https://*.ika.xyz wss://fullnode.mainnet.sui.io wss://fullnode.testnet.sui.io; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
+  },
+  "minimum_chrome_version": "116"
+}

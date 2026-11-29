@@ -1,0 +1,70 @@
+import type { SuiNetwork } from './config';
+
+export const OFFSCREEN_URL = 'pages/offscreen.html';
+export const ONBOARDING_PATH = 'pages/onboarding.html';
+export const SIDEPANEL_PATH = 'pages/sidepanel.html';
+
+export type IkaCurveName = 'secp256k1' | 'ed25519';
+
+export interface SessionAccount {
+  address: string;
+  label?: string;
+  accounts?: string[];
+}
+
+export interface IkaStatus {
+  hasDWallet: boolean;
+  dwalletCount: number;
+  dwalletId?: string;
+  dwalletCaps: string[];
+  btcAddress?: string;
+  ethAddress?: string;
+  solAddress?: string;
+  addresses: Array<{ chain: string; name: string; address: string }>;
+  network: 'mainnet' | 'testnet';
+  readyToSign: boolean;
+  note?: string;
+}
+
+export interface WalletSession {
+  connected: boolean;
+  account?: SessionAccount;
+  network: SuiNetwork;
+  usdcBalance?: string;
+  usdcBalanceUnits?: string;
+  ika?: IkaStatus;
+  waapReady: boolean;
+}
+
+export interface SendResult {
+  digest: string;
+  explorerUrl: string;
+  gasless: boolean;
+  sponsored?: boolean;
+}
+
+export type ExtRequest =
+  | { type: 'PING' }
+  | { type: 'GET_SESSION' }
+  | { type: 'SET_NETWORK'; network: SuiNetwork }
+  | { type: 'CONNECT_WAAP' }
+  | { type: 'DISCONNECT' }
+  | { type: 'REFRESH_BALANCE' }
+  | { type: 'RESOLVE_SUINS'; name: string }
+  | { type: 'SEND_USDC'; recipient: string; amount: string }
+  | { type: 'GET_IKA_STATUS' }
+  | { type: 'PROVISION_IKA'; curve?: IkaCurveName }
+  | { type: 'OPEN_ONBOARDING' }
+  | { type: 'OPEN_SIDEPANEL' }
+  | { type: 'DAPP_CONNECT' }
+  | { type: 'DAPP_DISCONNECT' }
+  | { type: 'DAPP_SIGN_TRANSACTION'; transactionBlock: string; account?: string }
+  | { type: 'DAPP_SIGN_AND_EXECUTE'; transactionBlock: string; account?: string }
+  | { type: 'DAPP_SIGN_PERSONAL_MESSAGE'; message: string; account?: string };
+
+export type ExtResponse<T = unknown> =
+  | { ok: true; data: T }
+  | { ok: false; error: string };
+
+export const CHANNEL_INPAGE = 'sui-usdc:inpage';
+export const CHANNEL_CONTENT = 'sui-usdc:content';

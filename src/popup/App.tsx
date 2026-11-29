@@ -1,0 +1,325 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getDefaultNetwork, type SuiNetwork } from '../shared/config';
+import { extCall } from '../shared/client';
+import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
+import { saveStoredSession } from '../shared/session';
+import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
+import { initWaapWallet } from '../shared/waap';
+import { getCrossChainStatus } from '../shared/ika';
+
+type Mode = 'popup' | 'sidepanel' | 'onboarding';
+type View = 'home' | 'send' | 'receive';
+
+function shortAddress(address: string): string {
+  if (address.length <= 14) return address;
+  return `${address.slice(0, 8)}…${address.slice(-6)}`;
+}
+
+async function copyText(value: string): Promise<void> {
+  await navigator.clipboard.writeText(value);
+}
+
+export function App({ mode }: { mode: Mode }) {
+  const [session, setSession] = useState<WalletSession | null>(null);
+  const [view, setView] = useState<View>('home');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [recipient, setRecipient] = useState('');
+  const [amount, setAmount] = useState('');
+  const [resolved, setResolved] = useState<string | null>(null);
+  const [sendResult, setSendResult] = useState<SendResult | null>(null);
+  const [ikaBusy, setIkaBusy] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    const next = await extCall<WalletSession>({ type: 'GET_SESSION' });
+    setSession(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    void refresh().catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : String(err));
+    });
+    const onChange = () => { void refresh(); };
+    chrome.storage?.onChanged?.addListener(onChange);
+    return () => chrome.storage?.onChanged?.removeListener(onChange);
+  }, [refresh]);
+
+  const connected = Boolean(session?.account?.address);
+  const units = session?.usdcBalanceUnits ? BigInt(session.usdcBalanceUnits) : 0n;
+  const network: SuiNetwork = session?.network ?? getDefaultNetwork();
+  const gasless = network === 'mainnet';
+
+  const connect = async () => {
+    setError(null);
+    if (mode !== 'onboarding') {
+      await extCall({ type: 'OPEN_ONBOARDING' });
+      window.close?.();
+      return;
+    }
+    setBusy('Opening WaaP…');
+    try {
+      const handle = await initWaapWallet();
+      setBusy('Complete social login in WaaP…');
+      const accounts = await handle.connect();
+      const primary = accounts[0];
+      if (!primary) throw new Error('WaaP login did not return a Sui account.');
+      let ika: IkaStatus | undefined;
+      try {
+        ika = await getCrossChainStatus(primary.address, network);
+      } catch {
+        ika = undefined;
+      }
+      await saveStoredSession({
+        account: {
+          address: primary.address,
+          label: primary.label,
+          accounts: accounts.map((a) => a.address),
+        },
+        connectedAt: Date.now(),
+        ika,
+        network,
+      });
+      setNotice('Signed in. Keys stay in WaaP — this extension never sees a seed phrase.');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async () => {
+    setError(null);
+    setBusy('Signing out…');
+    try {
+      await extCall({ type: 'DISCONNECT' });
+      setView('home');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const changeNetwork = async (next: SuiNetwork) => {
+    setError(null);
+    const updated = await extCall<WalletSession>({ type: 'SET_NETWORK', network: next });
+    setSession(updated);
+    try {
+      const ika = await extCall<IkaStatus>({ type: 'GET_IKA_STATUS' });
+      setSession((prev) => (prev ? { ...prev, ika } : prev));
+    } catch {
+      /* Ika status is optional when switching networks */
+    }
+  };
+
+  const resolveIfNeeded = async () => {
+    if (!looksLikeSuins(recipient)) {
+      setResolved(null);
+      return;
+    }
+    try {
+      const result = await extCall<{ address: string }>({ type: 'RESOLVE_SUINS', name: recipient });
+      setResolved(result.address);
+    } catch (err) {
+      setResolved(null);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const send = async () => {
+    setError(null);
+    setSendResult(null);
+    setBusy('Preparing a gasless USDC transfer…');
+    try {
+      const result = await extCall<SendResult>({ type: 'SEND_USDC', recipient, amount });
+      setSendResult(result);
+      setNotice(result.gasless ? 'Sent with no network fee.' : 'Sent. A sponsor or network fee may have applied.');
+      setAmount('');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const provisionIka = async (curve: 'secp256k1' | 'ed25519' = 'secp256k1') => {
+    setError(null);
+    setIkaBusy(curve === 'ed25519' ? 'Creating a Solana dWallet…' : 'Creating a Bitcoin / Ethereum dWallet…');
+    try {
+      const ika = await extCall<IkaStatus>({ type: 'PROVISION_IKA', curve });
+      setSession((prev) => (prev ? { ...prev, ika } : prev));
+      setNotice('Ika dWallet is ready for multi-chain addresses.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIkaBusy(null);
+    }
+  };
+
+  const ika = session?.ika;
+  const title = useMemo(() => {
+    if (view === 'send') return 'Send USDC';
+    if (view === 'receive') return 'Receive USDC';
+    return 'Sui USDC';
+  }, [view]);
+
+  if (!session && !error) {
+    return (
+      <div className="app">
+        <div className="hero"><p>Loading your wallet…</p></div>
+      </div>
+    );
+  }
+
+  if (!connected) {
+    return (
+      <div className="app">
+        <div className="topbar">
+          <div className="brand"><span className="logo">$</span> Sui USDC</div>
+          <select className="network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
+            <option value="mainnet">Mainnet</option>
+            <option value="testnet">Testnet</option>
+          </select>
+        </div>
+        <div className="hero">
+          <h1>Send USDC with no network fee.</h1>
+          <p>Sign in with the social account you already use. No seed phrases. Keys stay inside WaaP’s MPC boundary.</p>
+        </div>
+        <div className="socials">
+          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void connect()}>
+            {busy ? <span className="spinner" /> : null}
+            {busy ?? 'Continue with WaaP'}
+          </button>
+        </div>
+        <div className="card">
+          <h2>What you get</h2>
+          <p className="muted">
+            Circle USDC on Sui, protocol-level gasless transfers (minimum 0.01), SuiNS names, and Ika dWallets for Bitcoin, Ethereum, and Solana readiness.
+          </p>
+        </div>
+        {error ? <div className="error">{error}</div> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <div className="topbar">
+        <div className="brand"><span className="logo">$</span> {title}</div>
+        <select className="network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
+          <option value="mainnet">Mainnet</option>
+          <option value="testnet">Testnet</option>
+        </select>
+      </div>
+
+      {view !== 'home' ? (
+        <button className="back" onClick={() => { setView('home'); setError(null); setSendResult(null); }}>← Back</button>
+      ) : null}
+
+      {view === 'home' ? (
+        <>
+          <div className="balance-card">
+            <div className="balance-label">USDC balance</div>
+            <div className="balance">{formatUsdcFixed(units, 2)}<small>USDC</small></div>
+            <div className="addr-row">
+              <span>{shortAddress(session!.account!.address)}</span>
+              <button type="button" onClick={() => void copyText(session!.account!.address)}>Copy</button>
+            </div>
+            <div className="badge">
+              <i />
+              {gasless ? 'No network fee' : 'Testnet — sponsor fallback available'}
+            </div>
+          </div>
+          <div className="actions">
+            <button className="btn btn-primary" onClick={() => setView('send')}>Send</button>
+            <button className="btn btn-secondary" onClick={() => setView('receive')}>Receive</button>
+          </div>
+          <div className="card">
+            <h2>Ika dWallets</h2>
+            <p className="muted">
+              Multi-chain addresses under your Sui account. USDC on Sui is still signed by WaaP; Ika keeps BTC, ETH, and SOL ready.
+            </p>
+            {ika?.btcAddress ? (
+              <div className="chain-row"><span>Bitcoin</span><span className="mono">{shortAddress(ika.btcAddress)}</span></div>
+            ) : null}
+            {ika?.ethAddress ? (
+              <div className="chain-row"><span>Ethereum</span><span className="mono">{shortAddress(ika.ethAddress)}</span></div>
+            ) : null}
+            {ika?.solAddress ? (
+              <div className="chain-row"><span>Solana</span><span className="mono">{shortAddress(ika.solAddress)}</span></div>
+            ) : null}
+            {!ika?.btcAddress ? (
+              <button className="btn btn-secondary btn-full" disabled={Boolean(ikaBusy)} onClick={() => void provisionIka('secp256k1')}>
+                {ikaBusy ?? 'Enable Bitcoin & Ethereum'}
+              </button>
+            ) : null}
+            {!ika?.solAddress ? (
+              <button className="btn btn-secondary btn-full" disabled={Boolean(ikaBusy)} onClick={() => void provisionIka('ed25519')}>
+                {ikaBusy ?? 'Enable Solana'}
+              </button>
+            ) : null}
+            {ika?.note ? <p className="muted">{ika.note}</p> : null}
+          </div>
+          <div className="footer">
+            <span>Signed in with WaaP</span>
+            <button className="ghost" type="button" onClick={() => void disconnect()}>Sign out</button>
+          </div>
+        </>
+      ) : null}
+
+      {view === 'send' ? (
+        <>
+          <div className="card">
+            <div className="field">
+              <label>Recipient (Sui address or name.sui)</label>
+              <input
+                value={recipient}
+                placeholder="0x… or alice.sui"
+                onChange={(e) => { setRecipient(e.target.value); setResolved(null); }}
+                onBlur={() => void resolveIfNeeded()}
+              />
+              {resolved ? <span className="muted">Resolves to {shortAddress(resolved)}</span> : null}
+            </div>
+            <div className="field">
+              <label>Amount</label>
+              <input
+                inputMode="decimal"
+                value={amount}
+                placeholder="0.01"
+                onChange={(e) => setAmount(e.target.value)}
+              />
+              <span className="muted">Minimum 0.01 USDC · Available {formatUsdcFixed(units, 2)}</span>
+            </div>
+            <div className="badge"><i />{gasless ? 'No network fee' : 'Will use the sponsor hook if configured'}</div>
+            <button className="btn btn-primary btn-full" disabled={Boolean(busy) || !recipient || !amount} onClick={() => void send()}>
+              {busy ? <span className="spinner" /> : null}
+              {busy ?? 'Send USDC'}
+            </button>
+          </div>
+          {sendResult ? (
+            <div className="success">
+              Sent. <a href={sendResult.explorerUrl} target="_blank" rel="noreferrer">View on Suiscan</a>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      {view === 'receive' ? (
+        <div className="card">
+          <h2>Your Sui address</h2>
+          <p className="muted">Share this address to receive Circle USDC. Incoming transfers have no network fee on mainnet when they use protocol-level gasless USDC.</p>
+          <div className="receive-box">{session!.account!.address}</div>
+          <button className="btn btn-secondary btn-full" onClick={() => void copyText(session!.account!.address)}>Copy address</button>
+        </div>
+      ) : null}
+
+      {notice ? <div className="success">{notice}</div> : null}
+      {error ? <div className="error">{error}</div> : null}
+    </div>
+  );
+}
