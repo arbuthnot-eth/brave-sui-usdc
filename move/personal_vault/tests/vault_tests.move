@@ -47,8 +47,8 @@ fun owner_can_decrypt_vault_and_memory_domains() {
 
     scenario.next_tx(OWNER);
     let vault = scenario.take_shared<PersonalVault>();
-    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_VAULT, 0);
-    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_MEMORY, 0);
+    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::domain_vault(), 0);
+    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::domain_memory(), 0);
     vault::seal_approve_owner_for_testing(id_vault, &vault, scenario.ctx());
     vault::seal_approve_owner_for_testing(id_mem, &vault, scenario.ctx());
     ts::return_shared(vault);
@@ -59,13 +59,13 @@ fun owner_can_decrypt_vault_and_memory_domains() {
 fun agent_with_read_memory_can_decrypt_memory() {
     let mut scenario = ts::begin(OWNER);
     setup(&mut scenario);
-    mint_default_agent(&mut scenario, vault::READ_MEMORY, EXPIRY_MS);
+    mint_default_agent(&mut scenario, vault::read_memory(), EXPIRY_MS);
 
     scenario.next_tx(AGENT);
     let vault = scenario.take_shared<PersonalVault>();
     let cap = scenario.take_shared<AgentCap>();
     let clock = scenario.take_shared<clock::Clock>();
-    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_MEMORY, 0);
+    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::domain_memory(), 0);
     vault::seal_approve_agent_for_testing(id_mem, &vault, &cap, &clock, scenario.ctx());
     ts::return_shared(vault);
     ts::return_shared(cap);
@@ -77,13 +77,13 @@ fun agent_with_read_memory_can_decrypt_memory() {
 fun read_memory_cannot_open_vault_domain() {
     let mut scenario = ts::begin(OWNER);
     setup(&mut scenario);
-    mint_default_agent(&mut scenario, vault::READ_MEMORY, EXPIRY_MS);
+    mint_default_agent(&mut scenario, vault::read_memory(), EXPIRY_MS);
 
     scenario.next_tx(AGENT);
     let vault = scenario.take_shared<PersonalVault>();
     let cap = scenario.take_shared<AgentCap>();
     let clock = scenario.take_shared<clock::Clock>();
-    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_VAULT, 0);
+    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::domain_vault(), 0);
     vault::seal_approve_agent_for_testing(id_vault, &vault, &cap, &clock, scenario.ctx());
     ts::return_shared(vault);
     ts::return_shared(cap);
@@ -95,14 +95,14 @@ fun read_memory_cannot_open_vault_domain() {
 fun expired_agent_is_rejected() {
     let mut scenario = ts::begin(OWNER);
     setup(&mut scenario);
-    mint_default_agent(&mut scenario, vault::READ_MEMORY | vault::READ_VAULT, EXPIRY_MS);
+    mint_default_agent(&mut scenario, vault::read_memory() | vault::read_vault(), EXPIRY_MS);
 
     scenario.next_tx(AGENT);
     let vault = scenario.take_shared<PersonalVault>();
     let cap = scenario.take_shared<AgentCap>();
     let mut clock = scenario.take_shared<clock::Clock>();
     clock.set_for_testing(EXPIRY_MS);
-    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_MEMORY, 0);
+    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::domain_memory(), 0);
     vault::seal_approve_agent_for_testing(id_mem, &vault, &cap, &clock, scenario.ctx());
     ts::return_shared(vault);
     ts::return_shared(cap);
@@ -114,7 +114,7 @@ fun expired_agent_is_rejected() {
 fun revoked_agent_is_rejected() {
     let mut scenario = ts::begin(OWNER);
     setup(&mut scenario);
-    mint_default_agent(&mut scenario, vault::READ_MEMORY, EXPIRY_MS);
+    mint_default_agent(&mut scenario, vault::read_memory(), EXPIRY_MS);
 
     scenario.next_tx(OWNER);
     {
@@ -132,7 +132,7 @@ fun revoked_agent_is_rejected() {
     let vault = scenario.take_shared<PersonalVault>();
     let cap = scenario.take_shared<AgentCap>();
     let clock = scenario.take_shared<clock::Clock>();
-    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_MEMORY, 0);
+    let id_mem = vault::make_identity(vault::vault_id(&vault), vault::domain_memory(), 0);
     vault::seal_approve_agent_for_testing(id_mem, &vault, &cap, &clock, scenario.ctx());
     ts::return_shared(vault);
     ts::return_shared(cap);
@@ -147,7 +147,7 @@ fun stranger_cannot_use_owner_policy() {
 
     scenario.next_tx(STRANGER);
     let vault = scenario.take_shared<PersonalVault>();
-    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_VAULT, 0);
+    let id_vault = vault::make_identity(vault::vault_id(&vault), vault::domain_vault(), 0);
     vault::seal_approve_owner_for_testing(id_vault, &vault, scenario.ctx());
     ts::return_shared(vault);
     scenario.end();
@@ -162,7 +162,7 @@ fun owner_registers_blob_and_updates_memory() {
     let mut vault = scenario.take_shared<PersonalVault>();
     let owner_cap = scenario.take_from_sender<VaultOwnerCap>();
     let clock = scenario.take_shared<clock::Clock>();
-    let seal_id = vault::make_identity(vault::vault_id(&vault), vault::DOMAIN_VAULT, 0);
+    let seal_id = vault::make_identity(vault::vault_id(&vault), vault::domain_vault(), 0);
     vault::register_blob(
         &mut vault,
         &owner_cap,
@@ -171,7 +171,7 @@ fun owner_registers_blob_and_updates_memory() {
         seal_id,
         std::string::utf8(b"text/plain"),
         12,
-        vault::KIND_FILE,
+        vault::kind_file(),
         option::none(),
         &clock,
         scenario.ctx(),

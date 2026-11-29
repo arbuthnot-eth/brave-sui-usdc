@@ -10,19 +10,19 @@ use sui::event;
 use sui::table::{Self, Table};
 
 // ── Scopes ──────────────────────────────────────────────────────────
-public const READ_VAULT: u64 = 1;
-public const WRITE_STORAGE: u64 = 2;
-public const APPEND_MEMORY: u64 = 4;
-public const READ_MEMORY: u64 = 8;
-public const SPEND_USDC: u64 = 16;
+const READ_VAULT: u64 = 1;
+const WRITE_STORAGE: u64 = 2;
+const APPEND_MEMORY: u64 = 4;
+const READ_MEMORY: u64 = 8;
+const SPEND_USDC: u64 = 16;
 
 // ── Identity / domains ──────────────────────────────────────────────
 /// id = vault_id (32) || domain (1) || reserved (1) || key_version u16 LE (2) || reserved (4)
-public const DOMAIN_VAULT: u8 = 0;
-public const DOMAIN_MEMORY: u8 = 1;
-public const IDENTITY_LEN: u64 = 40;
-public const KIND_FILE: u8 = 0;
-public const KIND_MEMORY: u8 = 1;
+const DOMAIN_VAULT: u8 = 0;
+const DOMAIN_MEMORY: u8 = 1;
+const IDENTITY_LEN: u64 = 40;
+const KIND_FILE: u8 = 0;
+const KIND_MEMORY: u8 = 1;
 
 // ── Errors ──────────────────────────────────────────────────────────
 const ENotOwner: u64 = 0;
@@ -96,7 +96,7 @@ public struct AgentRevoked has copy, drop { vault_id: ID, cap_id: ID }
 public fun make_identity(vault_id: ID, domain: u8, key_version: u16): vector<u8> {
     assert!(domain == DOMAIN_VAULT || domain == DOMAIN_MEMORY, EInvalidDomain);
     let addr_bytes = sui::address::to_bytes(object::id_to_address(&vault_id));
-    let mut id = vector::empty<u8>();
+    let mut id = vector[];
     let mut i = 0u64;
     while (i < 32) {
         id.push_back(*addr_bytes.borrow(i));
@@ -144,6 +144,18 @@ public fun agent_revoked(cap: &AgentCap): bool { cap.revoked }
 public fun agent_expires_ms(cap: &AgentCap): u64 { cap.expires_ms }
 public fun agent_allowance_id(cap: &AgentCap): Option<ID> { cap.usdc_allowance_id }
 
+
+public fun read_vault(): u64 { READ_VAULT }
+public fun write_storage(): u64 { WRITE_STORAGE }
+public fun append_memory(): u64 { APPEND_MEMORY }
+public fun read_memory(): u64 { READ_MEMORY }
+public fun spend_usdc(): u64 { SPEND_USDC }
+public fun domain_vault(): u8 { DOMAIN_VAULT }
+public fun domain_memory(): u8 { DOMAIN_MEMORY }
+public fun identity_len(): u64 { IDENTITY_LEN }
+public fun kind_file(): u8 { KIND_FILE }
+public fun kind_memory(): u8 { KIND_MEMORY }
+
 public fun e_not_owner(): u64 { ENotOwner }
 public fun e_wrong_vault(): u64 { EWrongVault }
 public fun e_invalid_id(): u64 { EInvalidId }
@@ -172,7 +184,7 @@ fun assert_scope(cap: &AgentCap, scope: u64) {
 }
 
 // ── Mutating entries ────────────────────────────────────────────────
-public entry fun create_vault(clock: &Clock, ctx: &mut TxContext) {
+public fun create_vault(clock: &Clock, ctx: &mut TxContext) {
     let id = object::new(ctx);
     let vid = object::uid_to_inner(&id);
     let vault = PersonalVault {
@@ -180,12 +192,12 @@ public entry fun create_vault(clock: &Clock, ctx: &mut TxContext) {
         owner: ctx.sender(),
         created_ms: clock.timestamp_ms(),
         key_version: 0,
-        blobs: vector::empty(),
+        blobs: vector[],
         memory: MemoryHead {
-            latest_blob_id: vector::empty(),
+            latest_blob_id: vector[],
             latest_object_id: option::none(),
             version: 0,
-            content_hash: vector::empty(),
+            content_hash: vector[],
         },
         agents: table::new(ctx),
     };
@@ -194,7 +206,7 @@ public entry fun create_vault(clock: &Clock, ctx: &mut TxContext) {
     transfer::transfer(VaultOwnerCap { id: object::new(ctx), vault_id: vid }, ctx.sender());
 }
 
-public entry fun register_blob(
+public fun register_blob(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     walrus_blob_id: vector<u8>,
@@ -211,7 +223,7 @@ public entry fun register_blob(
     push_blob(vault, walrus_blob_id, walrus_object_id, seal_id, content_type, size_bytes, kind, prev_blob_id, clock);
 }
 
-public entry fun register_blob_as_agent(
+public fun register_blob_as_agent(
     vault: &mut PersonalVault,
     cap: &AgentCap,
     walrus_blob_id: vector<u8>,
@@ -264,7 +276,7 @@ fun push_blob(
     });
 }
 
-public entry fun set_memory_head(
+public fun set_memory_head(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     latest_blob_id: vector<u8>,
@@ -276,7 +288,7 @@ public entry fun set_memory_head(
     write_memory_head(vault, latest_blob_id, latest_object_id, content_hash);
 }
 
-public entry fun set_memory_head_as_agent(
+public fun set_memory_head_as_agent(
     vault: &mut PersonalVault,
     cap: &AgentCap,
     latest_blob_id: vector<u8>,
@@ -303,7 +315,7 @@ fun write_memory_head(
     event::emit(MemoryUpdated { vault_id: object::id(vault), version: vault.memory.version });
 }
 
-public entry fun mint_agent(
+public fun mint_agent(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     agent: address,
@@ -335,7 +347,7 @@ public entry fun mint_agent(
     });
 }
 
-public entry fun revoke_agent(
+public fun revoke_agent(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     cap: &mut AgentCap,
@@ -347,7 +359,7 @@ public entry fun revoke_agent(
     event::emit(AgentRevoked { vault_id: object::id(vault), cap_id: object::id(cap) });
 }
 
-public entry fun update_scopes(
+public fun update_scopes(
     vault: &PersonalVault,
     owner_cap: &VaultOwnerCap,
     cap: &mut AgentCap,
@@ -360,7 +372,7 @@ public entry fun update_scopes(
     cap.scopes = scopes;
 }
 
-public entry fun rotate_agent_key(
+public fun rotate_agent_key(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     cap: &mut AgentCap,
@@ -378,7 +390,7 @@ public entry fun rotate_agent_key(
     cap.agent = new_agent;
 }
 
-public entry fun set_agent_allowance(
+public fun set_agent_allowance(
     vault: &PersonalVault,
     owner_cap: &VaultOwnerCap,
     cap: &mut AgentCap,
@@ -390,7 +402,7 @@ public entry fun set_agent_allowance(
     cap.usdc_allowance_id = usdc_allowance_id;
 }
 
-public entry fun bump_key_version(
+public fun bump_key_version(
     vault: &mut PersonalVault,
     owner_cap: &VaultOwnerCap,
     ctx: &TxContext,

@@ -16,3 +16,6 @@ worker/.dev.vars
 worker/public/bridge.js
 worker/public/bridge.js.map
 worker/public/assets/
+
+# Sui Move build artifacts
+move/**/build/
