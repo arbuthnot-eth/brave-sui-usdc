@@ -4,6 +4,8 @@ Serves two things the Brave MV3 extension cannot do on a `chrome-extension://` o
 
 1. **HTTPS WaaP bridge** (`GET /` and `GET /waap-bridge`) — a real `https://` page that runs `initWaaPSui(...)` and relays the signed-in Sui address plus signatures back to the extension.
 2. **Sponsored-transaction gas station** (`POST /api/sponsor`) — a locked-down fallback when protocol-level gasless USDC is unavailable (testnet, congestion) or for Ika DKG gas.
+3. **Walrus proxy** (`PUT /api/walrus/publish`, `GET /api/walrus/blobs/:id`) — CORS-clean upload/download for the extension (testnet public publisher, or `WALRUS_PUBLISHER_URL` on mainnet).
+4. **Strawman agent runner** (`POST /api/agent/register`, `POST /api/agent/run`, `DELETE /api/agent/:id`) — holds only the disposable agent key, enforces scope/expiry/revocation, and never stores a WaaP or Ika root key.
 
 Style follows `arbuthnot-eth/passki`: TypeScript, `wrangler.jsonc`, `nodejs_compat`, observability.
 

@@ -7,6 +7,7 @@ A consumer-grade Brave (Chromium) Manifest V3 extension for **Circle USDC on Sui
 - **Protocol-level gasless USDC** on Sui mainnet via `@mysten/sui` + `SuiGrpcClient` and `0x2::balance::send_funds` (minimum 0.01 USDC). The popup shows a **No network fee** badge.
 - **SuiNS** recipient resolution, Circle deny-list hook, and an optional Cloudflare Worker sponsor fallback for testnet or congestion.
 - **`@mysten/wallet-standard`** injection so Sui dapps in Brave discover this wallet.
+- **Personal private backend** — Seal-encrypted Walrus vault (Dropbox-like), revocable strawman `AgentCap`s with official `sui::allowance` USDC caps, and Walrus-backed agent memory. Move package: `move/personal_vault`.
 
 This follows the production flows already used in [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and the published Ika SDK documented by [`arbuthnot-eth/dika`](https://github.com/arbuthnot-eth/dika). WaaP is the Sui signer. Ika does not sign the USDC transfer; it adds multi-chain addresses under the same account.
 
@@ -76,9 +77,20 @@ Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ik
    `npm run worker:dev` and `cloudflared tunnel --url http://localhost:8787`.
 6. Pin **Sui USDC**. Paste the Worker or `*.trycloudflare.com` URL into the popup if it is not localhost, then click **Continue with WaaP**. Complete social login in the HTTPS tab and keep that tab open to approve sends.
 
+
+## Personal private backend
+
+The **Vault**, **Agents**, and **Memory** tabs turn the wallet into a consumer private backend on Sui + Walrus:
+
+- **Vault** — encrypt a note or file (Seal when `VITE_VAULT_PACKAGE_ID` is set; otherwise a local AES-GCM envelope), upload a deletable Walrus blob via the Worker proxy, and keep a user-owned blob registry.
+- **Agents** — mint a disposable Ed25519 “strawman” key with scoped rights (`READ_VAULT`, `WRITE_STORAGE`, `READ_MEMORY`, `APPEND_MEMORY`, `SPEND_USDC`), optional official `sui::allowance` USDC cap, and one-click revoke (wipes the Worker-held key). The agent never receives the WaaP / Ika root key.
+- **Memory** — run a bounded Worker task (`append_note` or `summarize`) under those scopes and append an encrypted snapshot to the `MemoryHead` chain on Walrus.
+
+The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `seal_approve_owner`, `seal_approve_agent`). Publish it with Sui CLI ≥ 1.80, then set `VITE_VAULT_PACKAGE_ID` / `VITE_VAULT_PACKAGE_LATEST`. Until then the UI works against local state + Walrus.
+
 ## Cloudflare Worker
 
-The Worker in `worker/` serves the HTTPS WaaP bridge and the locked-down `POST /api/sponsor` gas station (PTB allowlist, gas cap, no `tx.gas`, rate limits). Full commands are in [`worker/README.md`](worker/README.md).
+The Worker in `worker/` serves the HTTPS WaaP bridge, the locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), and the strawman agent runner (`/api/agent/*`). Full commands are in [`worker/README.md`](worker/README.md).
 
 ```bash
 npm run worker:dev
@@ -98,7 +110,7 @@ git push -u origin main
 
 ## Security notes
 
-- Keys never leave WaaP. This extension does not generate, import, or persist seed phrases or Ika user shares (the share seed is memory-only for DKG).
+- Keys never leave WaaP. This extension does not generate, import, or persist seed phrases or Ika user shares (the share seed is memory-only for DKG). Strawman agent secrets are sent only to the Worker runner and are wiped on revoke; they are never stored next to the WaaP session.
 - The Wallet Standard inpage script cannot see keys; it only forwards sign requests.
 - Extension CSP allows `wasm-unsafe-eval` (Ika WASM), WaaP frames at `https://waap.xyz` (and Silk aliases), and Sui / Ika HTTPS / WSS endpoints.
 - DKG is not a gasless USDC transfer and may need a little SUI or the optional sponsor hook. USDC sends on mainnet do not.

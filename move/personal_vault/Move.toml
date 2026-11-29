@@ -1,0 +1,11 @@
+[package]
+name = "personal_vault"
+version = "0.0.1"
+edition = "2024"
+
+[addresses]
+personal_vault = "0x0"
+
+# Sui / MoveStdlib are implicit for edition 2024 when built with Sui CLI 1.45+.
+# Official allowances live in 0x2::allowance (Sui >= 1.80) and are issued from
+# TypeScript PTBs; this package only stores the resulting Allowance object ID.

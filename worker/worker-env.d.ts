@@ -7,4 +7,9 @@ interface Env {
   SUI_GRPC_URL_MAINNET?: string;
   SUI_GRPC_URL_TESTNET?: string;
   EXTRA_BRIDGE_ORIGINS?: string;
+  WALRUS_NETWORK?: string;
+  WALRUS_PUBLISHER_URL?: string;
+  WALRUS_AGGREGATOR_URL?: string;
+  VAULT_PACKAGE_ID?: string;
+  VAULT_PACKAGE_LATEST?: string;
 }

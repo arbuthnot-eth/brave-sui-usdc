@@ -3,9 +3,10 @@ import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../s
 import { extCall } from '../shared/client';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
+import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
 
 type Mode = 'popup' | 'sidepanel' | 'onboarding';
-type View = 'home' | 'send' | 'receive';
+type View = 'home' | 'send' | 'receive' | 'vault' | 'agents' | 'memory';
 
 function shortAddress(address: string): string {
   if (address.length <= 14) return address;
@@ -148,6 +149,9 @@ export function App({ mode }: { mode: Mode }) {
   const title = useMemo(() => {
     if (view === 'send') return 'Send USDC';
     if (view === 'receive') return 'Receive USDC';
+    if (view === 'vault') return 'Vault';
+    if (view === 'agents') return 'Agents';
+    if (view === 'memory') return 'Memory';
     return 'Sui USDC';
   }, [view]);
 
@@ -211,9 +215,24 @@ export function App({ mode }: { mode: Mode }) {
         </select>
       </div>
 
-      {view !== 'home' ? (
-        <button className="back" onClick={() => { setView('home'); setError(null); setSendResult(null); }}>← Back</button>
-      ) : null}
+      <nav className="tabs" aria-label="Wallet sections">
+        {([
+          ['home', 'Home'],
+          ['send', 'Send'],
+          ['vault', 'Vault'],
+          ['agents', 'Agents'],
+          ['memory', 'Memory'],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`tab ${view === id ? 'active' : ''}`}
+            onClick={() => { setView(id); setError(null); setSendResult(null); }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
 
       {view === 'home' ? (
         <>
@@ -258,6 +277,11 @@ export function App({ mode }: { mode: Mode }) {
               </button>
             ) : null}
             {ika?.note ? <p className="muted">{ika.note}</p> : null}
+          </div>
+          <div className="card">
+            <h2>Private backend</h2>
+            <p className="muted">Encrypted Walrus storage, strawman agents with spending limits, and persistent agent memory — all without sharing your WaaP key.</p>
+            <button className="btn btn-secondary btn-full" onClick={() => setView('vault')}>Open vault</button>
           </div>
           <div className="footer">
             <span>Signed in with WaaP</span>
@@ -310,6 +334,36 @@ export function App({ mode }: { mode: Mode }) {
           <div className="receive-box">{session!.account!.address}</div>
           <button className="btn btn-secondary btn-full" onClick={() => void copyText(session!.account!.address)}>Copy address</button>
         </div>
+      ) : null}
+
+      {view === 'vault' ? (
+        <VaultPanel
+          owner={session!.account!.address}
+          network={network}
+          bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
+          onError={setError}
+          onNotice={setNotice}
+        />
+      ) : null}
+
+      {view === 'agents' ? (
+        <AgentsPanel
+          owner={session!.account!.address}
+          network={network}
+          bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
+          onError={setError}
+          onNotice={setNotice}
+        />
+      ) : null}
+
+      {view === 'memory' ? (
+        <MemoryPanel
+          owner={session!.account!.address}
+          network={network}
+          bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
+          onError={setError}
+          onNotice={setNotice}
+        />
       ) : null}
 
       {notice ? <div className="success">{notice}</div> : null}

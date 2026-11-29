@@ -168,3 +168,45 @@ button { cursor: pointer; }
   background: transparent; border: 0; color: var(--muted); padding: 0 0 14px;
   font-size: 13px;
 }
+
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  margin: -8px -6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  padding: 8px 4px 10px;
+  font-size: 12px;
+  font-weight: 650;
+  border-bottom: 2px solid transparent;
+}
+.tab.active { color: var(--text); border-bottom-color: var(--usdc-2); }
+
+.scope-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(255,255,255,0.05);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.chip input { accent-color: var(--usdc-2); }
+.chip-on { background: var(--mint-dim); color: var(--mint); }
+
+.file-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.file-row:first-of-type { border-top: 0; }

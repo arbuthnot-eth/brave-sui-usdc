@@ -1,15 +1,21 @@
 /**
  * Cloudflare Worker for the Sui USDC Brave extension.
  *
- *   GET  /  or  /waap-bridge  — HTTPS page that runs initWaaPSui (the
- *                                chrome-extension:// origin cannot ping
- *                                waap.xyz; see worker/README.md).
+ *   GET  /  or  /waap-bridge  — HTTPS page that runs initWaaPSui
  *   GET  /health              — liveness
  *   POST /api/sponsor         — locked-down sponsored-tx gas station
+ *   PUT  /api/walrus/publish  — CORS-clean Walrus publisher proxy
+ *   GET  /api/walrus/blobs/:id
+ *   POST /api/agent/register  — store a disposable strawman key only
+ *   DELETE /api/agent/:id     — wipe that key on revoke
+ *   POST /api/agent/run       — bounded task under AgentCap policy
  */
-import { isAllowedBridgeOrigin } from '../../src/shared/bridge-auth';
+import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
+import { AgentPolicyError } from '../../src/shared/strawman';
+import { publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
+import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 
 const PAGE_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
@@ -29,34 +35,63 @@ const PAGE_HEADERS = {
   ].join('; '),
 };
 
-function json(data: unknown, status = 200, origin?: string | null): Response {
+function extraOrigins(env: Env): string[] {
+  return (env.EXTRA_BRIDGE_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function isAllowedApiOrigin(origin: string | null, env: Env): boolean {
+  if (!origin) return true;
+  if (isAllowedBridgeOrigin(origin, extraOrigins(env))) return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'chrome-extension:' && isValidExtensionId(url.hostname)) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function corsHeaders(origin: string | null, env: Env, methods: string): Headers {
   const headers = new Headers({
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   });
-  if (origin && isAllowedBridgeOrigin(origin)) {
+  if (origin && isAllowedApiOrigin(origin, env)) {
     headers.set('access-control-allow-origin', origin);
     headers.set('access-control-allow-headers', 'content-type');
-    headers.set('access-control-allow-methods', 'POST, OPTIONS');
+    headers.set('access-control-allow-methods', methods);
     headers.set('vary', 'origin');
   }
-  return new Response(JSON.stringify(data), { status, headers });
+  return headers;
+}
+
+function json(data: unknown, status: number, origin: string | null, env: Env, methods = 'GET, PUT, POST, DELETE, OPTIONS'): Response {
+  return new Response(JSON.stringify(data), { status, headers: corsHeaders(origin, env, methods) });
 }
 
 function clientIp(request: Request): string | undefined {
   return request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? undefined;
 }
 
+function parseNetwork(value: string | null, env: Env): WalrusNetwork {
+  const raw = (value || env.WALRUS_NETWORK || 'testnet').toLowerCase();
+  return raw === 'mainnet' ? 'mainnet' : 'testnet';
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const origin = request.headers.get('origin');
 
-    if (request.method === 'OPTIONS' && url.pathname === '/api/sponsor') {
-      return json({ ok: true }, 204, request.headers.get('origin'));
+    if (request.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
+      return json({ ok: true }, 204, origin, env);
     }
 
     if (request.method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/health')) {
-      return json({ ok: true, service: 'sui-usdc-worker' });
+      return json({ ok: true, service: 'sui-usdc-worker' }, 200, origin, env);
     }
 
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/waap-bridge')) {
@@ -67,18 +102,124 @@ export default {
       try {
         const body = (await request.json()) as SponsorRequestBody;
         const result = await sponsorTransaction(body, env, { clientIp: clientIp(request) });
-        return json({ ok: true, ...result }, 200, request.headers.get('origin'));
+        return json({ ok: true, ...result }, 200, origin, env, 'POST, OPTIONS');
       } catch (error) {
         const status = errorStatus(error);
         const message = error instanceof Error ? error.message : String(error);
         console.error(JSON.stringify({ event: 'sponsor_error', status, message }));
-        return json({ ok: false, error: message }, status, request.headers.get('origin'));
+        return json({ ok: false, error: message }, status, origin, env, 'POST, OPTIONS');
+      }
+    }
+
+    if (request.method === 'PUT' && url.pathname === '/api/walrus/publish') {
+      if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const result = await proxyPublish(bytes, {
+        network: parseNetwork(url.searchParams.get('network'), env),
+        epochs: url.searchParams.get('epochs') ?? undefined,
+        permanent: url.searchParams.get('permanent') ?? undefined,
+        send_object_to: url.searchParams.get('send_object_to') ?? undefined,
+      }, env);
+      return json(result.payload, result.status, origin, env);
+    }
+
+    const blobMatch = url.pathname.match(/^\/api\/walrus\/blobs\/([^/]+)$/);
+    if (request.method === 'GET' && blobMatch) {
+      if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
+      const upstream = await proxyGetBlob(
+        decodeURIComponent(blobMatch[1]),
+        parseNetwork(url.searchParams.get('network'), env),
+        env,
+      );
+      const headers = new Headers(upstream.headers);
+      if (origin && isAllowedApiOrigin(origin, env)) {
+        headers.set('access-control-allow-origin', origin);
+        headers.set('vary', 'origin');
+      }
+      return new Response(upstream.body, { status: upstream.status, headers });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/agent/register') {
+      if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
+      try {
+        const body = (await request.json()) as {
+          secretKey?: string;
+          agentCapId?: string;
+          vaultId?: string;
+          agentAddress?: string;
+          scopes?: number;
+          expiresMs?: number;
+          label?: string;
+          owner?: string;
+        };
+        const result = registerAgent({
+          secretKey: body.secretKey ?? '',
+          agentCapId: body.agentCapId ?? '',
+          vaultId: body.vaultId ?? '',
+          agentAddress: body.agentAddress ?? '',
+          scopes: Number(body.scopes ?? 0),
+          expiresMs: Number(body.expiresMs ?? 0),
+          label: body.label,
+          owner: body.owner,
+        });
+        return json(result, 200, origin, env);
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400, origin, env);
+      }
+    }
+
+    const agentMatch = url.pathname.match(/^\/api\/agent\/([^/]+)$/);
+    if (request.method === 'DELETE' && agentMatch && agentMatch[1] !== 'register' && agentMatch[1] !== 'run') {
+      if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
+      return json(revokeAgent(decodeURIComponent(agentMatch[1])), 200, origin, env);
+    }
+
+    if (request.method === 'GET' && agentMatch && agentMatch[1] !== 'register' && agentMatch[1] !== 'run') {
+      const view = publicAgentView(decodeURIComponent(agentMatch[1]));
+      if (!view) return json({ ok: false, error: 'Unknown strawman agent.' }, 404, origin, env);
+      return json({ ok: true, agent: view }, 200, origin, env);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/agent/run') {
+      if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
+      try {
+        const body = (await request.json()) as {
+          agentCapId?: string;
+          task?: 'append_note' | 'summarize' | 'read_memory';
+          note?: string;
+          vaultRecordText?: string;
+          sourceDomain?: 'vault' | 'memory';
+        };
+        if (!body.agentCapId || !body.task) {
+          return json({ ok: false, error: 'agentCapId and task are required.' }, 400, origin, env);
+        }
+        const result = runAgentTask({
+          agentCapId: body.agentCapId,
+          task: body.task,
+          note: body.note,
+          vaultRecordText: body.vaultRecordText,
+          sourceDomain: body.sourceDomain,
+        });
+        return json({
+          ok: true,
+          result: result.result,
+          memoryEntry: result.memoryEntry,
+          memoryHead: {
+            contentHash: result.memoryEntry.contentHash,
+            at: result.memoryEntry.at,
+            task: result.memoryEntry.task,
+          },
+          policy: result.policy,
+        }, 200, origin, env);
+      } catch (error) {
+        const status = error instanceof AgentPolicyError ? 403 : 400;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env);
       }
     }
 
     if (request.method === 'GET' && env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return json({ ok: false, error: 'Not found.' }, 404);
+    return json({ ok: false, error: 'Not found.' }, 404, origin, env);
   },
 } satisfies ExportedHandler<Env>;
