@@ -1,4 +1,4 @@
-import { getDefaultNetwork, type SuiNetwork } from '../shared/config';
+import { getBridgeUrl, getDefaultNetwork, useWaapStaging, type SuiNetwork } from '../shared/config';
 import {
   OFFSCREEN_URL,
   ONBOARDING_PATH,
@@ -6,33 +6,64 @@ import {
   type ExtResponse,
   type WalletSession,
 } from '../shared/messages';
+import {
+  assertFreshBridgeState,
+  consumeBridgeState,
+  generateBridgeState,
+  isAllowedBridgeOrigin,
+  isValidExtensionId,
+  type StoredBridgeState,
+} from '../shared/bridge-auth';
 import { loadStoredSession, saveStoredSession, toWalletSession } from '../shared/session';
 import { fetchUsdcBalance } from '../shared/wallet-ops';
 
 const OFFSCREEN_REASON = 'IFRAME_SCRIPTING' as chrome.offscreen.Reason;
+const BRIDGE_URL_KEY = 'sui-usdc:bridgeUrl';
+const BRIDGE_STATE_KEY = 'sui-usdc:bridgeState';
+const EXTRA_ORIGINS_KEY = 'sui-usdc:bridgeExtraOrigins';
+
 let offscreenPort: chrome.runtime.Port | null = null;
 let creatingOffscreen: Promise<void> | null = null;
-const pending = new Map<number, { resolve: (value: ExtResponse) => void; reject: (err: Error) => void }>();
-let nextId = 1;
+const pendingOffscreen = new Map<number, { resolve: (value: ExtResponse) => void; reject: (err: Error) => void }>();
+let nextOffscreenId = 1;
+
+let bridgePort: chrome.runtime.Port | null = null;
+const pendingBridge = new Map<string, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+let helloWaiter: { resolve: (accounts: { address: string; label?: string }[]) => void; reject: (err: Error) => void } | null = null;
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'offscreen') return;
   offscreenPort = port;
   port.onMessage.addListener((msg: { id?: number } & ExtResponse) => {
     if (typeof msg.id !== 'number') return;
-    const waiter = pending.get(msg.id);
+    const waiter = pendingOffscreen.get(msg.id);
     if (!waiter) return;
-    pending.delete(msg.id);
+    pendingOffscreen.delete(msg.id);
     waiter.resolve(msg);
   });
   port.onDisconnect.addListener(() => {
     if (offscreenPort === port) offscreenPort = null;
-    for (const [id, waiter] of pending) {
+    for (const [id, waiter] of pendingOffscreen) {
       waiter.reject(new Error('The WaaP session page closed. Open Sui USDC and try again.'));
-      pending.delete(id);
+      pendingOffscreen.delete(id);
     }
   });
 });
+
+async function runtimeBridgeUrl(): Promise<string | undefined> {
+  const stored = await chrome.storage.local.get(BRIDGE_URL_KEY);
+  const override = stored[BRIDGE_URL_KEY];
+  return getBridgeUrl(typeof override === 'string' ? override : undefined);
+}
+
+async function extraOrigins(): Promise<string[]> {
+  const stored = await chrome.storage.local.get(EXTRA_ORIGINS_KEY);
+  const extra = stored[EXTRA_ORIGINS_KEY];
+  const list = Array.isArray(extra) ? extra.filter((x) => typeof x === 'string') : [];
+  const bridge = await runtimeBridgeUrl();
+  if (bridge) list.push(bridge);
+  return list;
+}
 
 async function hasOffscreen(): Promise<boolean> {
   const contexts = await chrome.runtime.getContexts?.({
@@ -41,7 +72,23 @@ async function hasOffscreen(): Promise<boolean> {
   return Boolean(contexts && contexts.length > 0);
 }
 
+async function closeOffscreen(): Promise<void> {
+  try {
+    if (await hasOffscreen()) await chrome.offscreen.closeDocument();
+  } catch {
+    /* already closed */
+  }
+  offscreenPort = null;
+}
+
 async function ensureOffscreen(): Promise<void> {
+  // Never mount WaaP in the offscreen document when the HTTPS bridge is on.
+  // A second iframe + message listener is what collided with onboarding, and
+  // chrome-extension:// parents cannot complete WalletMessageManager.pingIframe().
+  if (await runtimeBridgeUrl()) {
+    await closeOffscreen();
+    throw new Error('WaaP runs on the HTTPS bridge, not in the extension offscreen page.');
+  }
   if (await hasOffscreen()) return;
   if (creatingOffscreen) return creatingOffscreen;
   creatingOffscreen = (async () => {
@@ -49,7 +96,7 @@ async function ensureOffscreen(): Promise<void> {
       await chrome.offscreen.createDocument({
         url: OFFSCREEN_URL,
         reasons: [OFFSCREEN_REASON],
-        justification: 'Keep the WaaP social-login iframe alive so Sui transactions can be signed without exposing keys.',
+        justification: 'Legacy WaaP iframe host when the HTTPS bridge is disabled.',
       });
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -71,12 +118,12 @@ function sendToOffscreen(request: ExtRequest, timeoutMs = 180_000): Promise<ExtR
       reject(new Error('WaaP is not ready. Open Sui USDC and sign in.'));
       return;
     }
-    const id = nextId++;
+    const id = nextOffscreenId++;
     const timer = setTimeout(() => {
-      pending.delete(id);
+      pendingOffscreen.delete(id);
       reject(new Error('The request timed out. Check the WaaP login window and try again.'));
     }, timeoutMs);
-    pending.set(id, {
+    pendingOffscreen.set(id, {
       resolve: (value) => {
         clearTimeout(timer);
         resolve(value);
@@ -87,6 +134,31 @@ function sendToOffscreen(request: ExtRequest, timeoutMs = 180_000): Promise<ExtR
       },
     });
     offscreenPort.postMessage({ id, request });
+  });
+}
+
+function sendToBridge(message: Record<string, unknown>, timeoutMs = 180_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!bridgePort) {
+      reject(new Error('The WaaP bridge tab is not connected. Sign in again.'));
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      pendingBridge.delete(requestId);
+      reject(new Error('The WaaP bridge request timed out. Check the HTTPS tab and try again.'));
+    }, timeoutMs);
+    pendingBridge.set(requestId, {
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+    bridgePort.postMessage({ ...message, requestId });
   });
 }
 
@@ -101,6 +173,50 @@ async function openOnboarding(query = ''): Promise<void> {
   await chrome.tabs.create({ url, active: true });
 }
 
+async function openBridgeTab(action: string): Promise<void> {
+  const base = await runtimeBridgeUrl();
+  if (!base) throw new Error('No WaaP bridge URL is configured.');
+  const state = generateBridgeState();
+  const stored: StoredBridgeState = { state, createdAt: Date.now() };
+  await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: stored });
+  const extId = chrome.runtime.id;
+  if (!isValidExtensionId(extId)) {
+    // Brave still uses a 32-char id; don't block unpacked-dev IDs that may differ.
+    console.warn('[sui-usdc] unexpected extension id shape', extId);
+  }
+  const staging = useWaapStaging() ? '&staging=true' : '';
+  const href = `${base}/waap-bridge?extId=${encodeURIComponent(extId)}&state=${encodeURIComponent(state)}&action=${encodeURIComponent(action)}${staging}`;
+  const pattern = `${base.replace(/\/$/, '')}/*`;
+  const existing = await chrome.tabs.query({ url: pattern });
+  if (existing[0]?.id) {
+    await chrome.tabs.update(existing[0].id, { active: true, url: href });
+    if (existing[0].windowId) await chrome.windows.update(existing[0].windowId, { focused: true });
+    return;
+  }
+  await chrome.tabs.create({ url: href, active: true });
+}
+
+function waitForHello(timeoutMs = 180_000): Promise<{ address: string; label?: string }[]> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (helloWaiter?.reject === reject) helloWaiter = null;
+      reject(new Error('Timed out waiting for WaaP on the HTTPS bridge tab.'));
+    }, timeoutMs);
+    helloWaiter = {
+      resolve: (accounts) => {
+        clearTimeout(timer);
+        helloWaiter = null;
+        resolve(accounts);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        helloWaiter = null;
+        reject(err);
+      },
+    };
+  });
+}
+
 async function localSession(): Promise<WalletSession> {
   const stored = await loadStoredSession();
   let units: bigint | undefined;
@@ -111,19 +227,106 @@ async function localSession(): Promise<WalletSession> {
       units = undefined;
     }
   }
-  return toWalletSession(stored, { waapReady: Boolean(offscreenPort), usdcBalanceUnits: units });
+  const session = toWalletSession(stored, {
+    waapReady: Boolean(bridgePort) || Boolean(offscreenPort),
+    usdcBalanceUnits: units,
+  });
+  session.bridgeUrl = await runtimeBridgeUrl();
+  session.bridgeConnected = Boolean(bridgePort);
+  return session;
 }
 
-const OFFSCREEN_TYPES = new Set<ExtRequest['type']>([
-  'CONNECT_WAAP',
-  'DISCONNECT',
-  'SEND_USDC',
-  'PROVISION_IKA',
-  'DAPP_SIGN_TRANSACTION',
-  'DAPP_SIGN_AND_EXECUTE',
-  'DAPP_SIGN_PERSONAL_MESSAGE',
-  'PING',
-]);
+async function handleBridgeHello(port: chrome.runtime.Port, message: {
+  state?: string;
+  accounts?: { address: string; label?: string }[];
+}): Promise<void> {
+  const extras = await extraOrigins();
+  const origin = port.sender?.origin ?? port.sender?.url;
+  if (!origin || !isAllowedBridgeOrigin(origin, extras)) {
+    throw new Error('This site is not allowed to talk to Sui USDC.');
+  }
+  const stored = (await chrome.storage.local.get(BRIDGE_STATE_KEY))[BRIDGE_STATE_KEY] as StoredBridgeState | undefined;
+  assertFreshBridgeState(message.state ?? '', stored);
+  await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: consumeBridgeState(stored!) });
+  const accounts = message.accounts ?? [];
+  const primary = accounts[0];
+  if (!primary?.address) throw new Error('The WaaP bridge did not return a Sui account.');
+  await saveStoredSession({
+    account: {
+      address: primary.address,
+      label: primary.label,
+      accounts: accounts.map((a) => a.address),
+    },
+    connectedAt: Date.now(),
+  });
+  bridgePort = port;
+  helloWaiter?.resolve(accounts);
+}
+
+chrome.runtime.onConnectExternal.addListener((port) => {
+  if (port.name !== 'waap-bridge') {
+    port.disconnect();
+    return;
+  }
+  void extraOrigins().then((extras) => {
+    const origin = port.sender?.origin ?? port.sender?.url;
+    if (!origin || !isAllowedBridgeOrigin(origin, extras)) {
+      port.disconnect();
+    }
+  });
+
+  port.onMessage.addListener((message: {
+    type?: string;
+    state?: string;
+    accounts?: { address: string; label?: string }[];
+    requestId?: string;
+    ok?: boolean;
+    data?: unknown;
+    error?: string;
+  }) => {
+    void (async () => {
+      try {
+        if (message.type === 'WAAP_BRIDGE_HELLO') {
+          await handleBridgeHello(port, message);
+          return;
+        }
+        if (message.type === 'WAAP_BRIDGE_RESULT' && message.requestId) {
+          const waiter = pendingBridge.get(message.requestId);
+          if (!waiter) return;
+          pendingBridge.delete(message.requestId);
+          if (message.ok) waiter.resolve(message.data);
+          else waiter.reject(new Error(message.error ?? 'WaaP bridge request failed.'));
+        }
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        port.postMessage({ type: 'WAAP_BRIDGE_ERROR', error: text });
+        helloWaiter?.reject(error instanceof Error ? error : new Error(text));
+        port.disconnect();
+      }
+    })();
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (bridgePort === port) bridgePort = null;
+    for (const [id, waiter] of pendingBridge) {
+      waiter.reject(new Error('The WaaP bridge tab closed. Open Sui USDC and sign in again.'));
+      pendingBridge.delete(id);
+    }
+  });
+});
+
+async function withWaap<T>(run: () => Promise<T>, action: string): Promise<T> {
+  const bridge = await runtimeBridgeUrl();
+  if (bridge) {
+    if (!bridgePort) {
+      await openBridgeTab(action);
+      await waitForHello();
+    }
+    return run();
+  }
+  await ensureOffscreen();
+  return run();
+}
 
 async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender): Promise<unknown> {
   switch (request.type) {
@@ -137,6 +340,12 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       }
       return { opened: true };
     }
+    case 'SET_BRIDGE_URL': {
+      const url = request.url.trim();
+      await chrome.storage.local.set({ [BRIDGE_URL_KEY]: url });
+      if (url && url !== 'off') await closeOffscreen();
+      return localSession();
+    }
     case 'GET_SESSION':
     case 'REFRESH_BALANCE':
       return localSession();
@@ -145,24 +354,99 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       return localSession();
     }
     case 'GET_IKA_STATUS': {
-      await ensureOffscreen();
-      const res = await sendToOffscreen(request);
-      if (!res.ok) throw new Error(res.error);
-      return res.data;
-    }
-    case 'RESOLVE_SUINS': {
+      if (await runtimeBridgeUrl()) {
+        const stored = await loadStoredSession();
+        if (!stored.account?.address) throw new Error('Sign in first.');
+        const { getCrossChainStatus } = await import('../shared/ika');
+        const ika = await getCrossChainStatus(stored.account.address, stored.network ?? getDefaultNetwork());
+        await saveStoredSession({ ika });
+        return ika;
+      }
       await ensureOffscreen();
       const res = await sendToOffscreen(request);
       if (!res.ok) throw new Error(res.error);
       return res.data;
     }
     case 'CONNECT_WAAP': {
-      // OAuth must run in a visible tab. If this message is not from the
-      // onboarding page, open it and let that page drive WaaP.
-      const fromOnboarding = sender?.url?.includes(ONBOARDING_PATH);
-      if (!fromOnboarding) {
-        await openOnboarding('?connect=1');
+      if (await runtimeBridgeUrl()) {
+        await closeOffscreen();
+        await openBridgeTab('login');
+        await waitForHello();
         return localSession();
+      }
+      await openOnboarding('?connect=1');
+      return localSession();
+    }
+    case 'DISCONNECT': {
+      if (bridgePort) {
+        try { await sendToBridge({ type: 'DISCONNECT' }, 8_000); } catch { /* ignore */ }
+        try { bridgePort.disconnect(); } catch { /* ignore */ }
+        bridgePort = null;
+      }
+      if (await runtimeBridgeUrl()) {
+        const { clearStoredSession } = await import('../shared/session');
+        await clearStoredSession();
+        return localSession();
+      }
+      await ensureOffscreen();
+      const res = await sendToOffscreen(request);
+      if (!res.ok) throw new Error(res.error);
+      return res.data;
+    }
+    case 'SEND_USDC':
+    case 'PROVISION_IKA':
+    case 'RESOLVE_SUINS':
+    case 'DAPP_SIGN_TRANSACTION':
+    case 'DAPP_SIGN_AND_EXECUTE':
+    case 'DAPP_SIGN_PERSONAL_MESSAGE': {
+      if (await runtimeBridgeUrl()) {
+        if (request.type === 'RESOLVE_SUINS') {
+          const { resolveSuinsName } = await import('../shared/suins');
+          const stored = await loadStoredSession();
+          return { address: await resolveSuinsName(request.name, stored.network ?? getDefaultNetwork()) };
+        }
+        if (request.type === 'SEND_USDC') {
+          const stored = await loadStoredSession();
+          const senderAddr = stored.account?.address;
+          if (!senderAddr) throw new Error('Sign in before sending USDC.');
+          const { sendUsdc } = await import('../shared/wallet-ops');
+          return withWaap(() => sendUsdc({
+            network: stored.network ?? getDefaultNetwork(),
+            sender: senderAddr,
+            recipientInput: request.recipient,
+            amount: request.amount,
+            signAndExecute: async (bytes) => {
+              const result = (await sendToBridge({ type: 'SIGN_AND_EXECUTE', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { digest: string };
+              return result;
+            },
+            signTransaction: async (bytes) => {
+              const result = (await sendToBridge({ type: 'SIGN_TRANSACTION', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { signature: string };
+              return result;
+            },
+          }), 'sign');
+        }
+        if (request.type === 'PROVISION_IKA') {
+          const stored = await loadStoredSession();
+          const address = stored.account?.address;
+          if (!address) throw new Error('Sign in first.');
+          const { provisionDWallet, curveFromName } = await import('../shared/ika');
+          const ika = await withWaap(() => provisionDWallet(address, stored.network ?? getDefaultNetwork(), {
+            requestedCurve: curveFromName(request.curve ?? 'secp256k1'),
+            signTransaction: async (bytes) => (await sendToBridge({ type: 'SIGN_TRANSACTION', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { signature: string },
+            signAndExecuteTransaction: async (bytes) => (await sendToBridge({ type: 'SIGN_AND_EXECUTE', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { digest: string },
+            signPersonalMessage: async (message) => (await sendToBridge({ type: 'SIGN_PERSONAL_MESSAGE', messageB64: btoa(String.fromCharCode(...message)) })) as { signature: string },
+          }), 'sign');
+          await saveStoredSession({ ika });
+          return ika;
+        }
+        const payload =
+          request.type === 'DAPP_SIGN_PERSONAL_MESSAGE'
+            ? { type: 'SIGN_PERSONAL_MESSAGE', messageB64: request.message }
+            : {
+                type: request.type === 'DAPP_SIGN_AND_EXECUTE' ? 'SIGN_AND_EXECUTE' : 'SIGN_TRANSACTION',
+                txBytesB64: request.transactionBlock,
+              };
+        return withWaap(() => sendToBridge(payload), 'sign');
       }
       await ensureOffscreen();
       const res = await sendToOffscreen(request);
@@ -172,22 +456,18 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
     case 'DAPP_CONNECT': {
       const stored = await loadStoredSession();
       if (!stored.account?.address) {
-        await openOnboarding('?connect=1');
+        if (await runtimeBridgeUrl()) await openBridgeTab('login');
+        else await openOnboarding('?connect=1');
         throw new Error('Open Sui USDC and sign in first.');
       }
       return { accounts: stored.account.accounts ?? [stored.account.address], address: stored.account.address };
     }
     case 'DAPP_DISCONNECT':
       return { ok: true };
-    default: {
-      if (OFFSCREEN_TYPES.has(request.type)) {
-        await ensureOffscreen();
-        const res = await sendToOffscreen(request);
-        if (!res.ok) throw new Error(res.error);
-        return res.data;
-      }
-      throw new Error(`Unsupported request: ${request.type}`);
-    }
+    case 'PING':
+      return { ready: true, bridge: Boolean(await runtimeBridgeUrl()), bridgeConnected: Boolean(bridgePort) };
+    default:
+      throw new Error(`Unsupported request: ${(request as ExtRequest).type}`);
   }
 }
 
@@ -205,9 +485,14 @@ chrome.runtime.onMessage.addListener((message: ExtRequest, sender, sendResponse)
 
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false });
-  void ensureOffscreen().catch((error) => console.warn('[sui-usdc] offscreen init:', error));
+  void (async () => {
+    if (await runtimeBridgeUrl()) await closeOffscreen();
+  })();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureOffscreen().catch((error) => console.warn('[sui-usdc] offscreen init:', error));
+  void (async () => {
+    if (await runtimeBridgeUrl()) await closeOffscreen();
+  })();
 });
+

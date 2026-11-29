@@ -14,20 +14,22 @@ This follows the production flows already used in [`arbuthnot-eth/passki`](https
 
 ```
 Sui dapp  --Wallet Standard-->  inpage.js  -->  content.js  -->  background
-                                                                  |     |
-                                                         chrome.storage  |
-                                                                  |     v
-Popup / side panel / onboarding tab  <------------------>  offscreen document
+                                                                  |
+                                                         chrome.storage
+                                                                  |
+Popup / side panel  --opens-->  HTTPS WaaP bridge (Cloudflare Worker
+                                or cloudflared tunnel)
                                                                   |
                                                     WaaP iframe (waap.xyz)
                                                                   |
                                                           Ika WASM (DKG)
                                                                   |
                                                Sui gRPC-Web (SuiGrpcClient)
+                                               POST /api/sponsor (fallback)
 ```
 
-1. **Sign in** happens in a full **onboarding tab** so the WaaP OAuth / social iframe can complete. The popup is too small and would close mid-login. An offscreen document keeps the WaaP iframe alive afterward for signing.
-2. WaaP returns a Sui address. The extension stores only that address and UI state — never a seed, never a user share.
+1. **Sign in** opens the **HTTPS WaaP bridge** served by the Cloudflare Worker (`GET /waap-bridge`). `initWaaPSui` cannot complete its iframe ping from a `chrome-extension://` parent (`Wallet ping timed out` in Brave Nightly). The official `waap.xyz` iframe only handshakes with a real `https://` (or localhost) origin. The extension does **not** mount WaaP in the offscreen document when the bridge URL is set. The bridge tab talks back over `chrome.runtime.connect` (`externally_connectable`) with a one-time `state` nonce so random sites cannot spoof login.
+2. WaaP returns a Sui address. The extension stores only that address and UI state — never a seed, never a user share. Keep the bridge tab open to approve sends.
 3. **Send USDC** builds a PTB of `0x2::balance::send_funds` with the canonical Circle USDC type, empty `gasPayment`, and `gasPrice` / `gasBudget` of 0 when the SDK exposes `tx.balance()`. WaaP signs and executes. Below 0.01 USDC, self-sends, the zero address, and Circle deny-listed recipients are rejected.
 4. **Ika**: existing `DWalletCap` objects on the Sui address are discovered and shown (BTC / ETH / SOL). Creating a new dWallet derives a recoverable 32-byte seed in memory only: `sha256("brave-sui-usdc-ika-user-share-seed:v1" ‖ signatureBytes)` from two identical WaaP personal-message signatures (same method as passki, with this product’s own domain). Ika DKG currently uses **mainnet** table IDs only.
 
@@ -41,7 +43,7 @@ Canonical USDC types:
 ```bash
 cd /workspace/projects/brave-sui-usdc
 cp .env.example .env        # optional
-npm install
+npm install --legacy-peer-deps
 npm test
 npm run typecheck
 npm run build
@@ -57,7 +59,8 @@ There is **no WaaP app ID**. Passki also uses none — only `initWaaPSui({ useSt
 | --- | --- | --- |
 | `VITE_SUI_NETWORK` | `mainnet` | `mainnet` or `testnet` |
 | `VITE_WAAP_STAGING` | `false` | `true` to point WaaP at staging |
-| `VITE_SPONSOR_URL` | _(empty)_ | Optional Worker: `POST { transactionBlockB64, sender, network }` → `{ signature, digest? }` |
+| `VITE_WAAP_BRIDGE_URL` | `http://localhost:8787` | HTTPS Worker / cloudflared origin for WaaP login. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
+| `VITE_SPONSOR_URL` | `${VITE_WAAP_BRIDGE_URL}/api/sponsor` | Worker gas station: `POST { transactionBlockB64, sender, network, mode? }` → `{ signature, digest? }` |
 | `VITE_CIRCLE_DENYLIST_URL` | _(empty)_ | Optional JSON deny list (array or `{ "addresses": [...] }`) |
 | `VITE_SUI_GRPC_URL` | official fullnode | Override the primary gRPC-Web URL |
 
@@ -69,7 +72,19 @@ Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ik
 2. Open `brave://extensions`.
 3. Turn on **Developer mode**.
 4. Click **Load unpacked** and select the `dist/` folder (not the repo root).
-5. Pin **Sui USDC**. Click the icon for the popup, or open the side panel. **Sign in** opens the onboarding tab for WaaP.
+5. Start the Worker and (for real WaaP) a cloudflared HTTPS tunnel — see [`worker/README.md`](worker/README.md):
+   `npm run worker:dev` and `cloudflared tunnel --url http://localhost:8787`.
+6. Pin **Sui USDC**. Paste the Worker or `*.trycloudflare.com` URL into the popup if it is not localhost, then click **Continue with WaaP**. Complete social login in the HTTPS tab and keep that tab open to approve sends.
+
+## Cloudflare Worker
+
+The Worker in `worker/` serves the HTTPS WaaP bridge and the locked-down `POST /api/sponsor` gas station (PTB allowlist, gas cap, no `tx.gas`, rate limits). Full commands are in [`worker/README.md`](worker/README.md).
+
+```bash
+npm run worker:dev
+# in another terminal:
+cloudflared tunnel --url http://localhost:8787
+```
 
 ## Push to GitHub
 

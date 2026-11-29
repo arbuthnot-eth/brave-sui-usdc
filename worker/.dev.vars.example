@@ -1,0 +1,18 @@
+# Copy to worker/.dev.vars (gitignored) for local wrangler dev.
+# Do not put a real key in source control.
+
+# Bech32 or base64 Sui Ed25519 secret for the gas-station co-signer.
+# Leave empty to serve the WaaP bridge without sponsorship (POST /api/sponsor returns 503).
+# SPONSOR_PRIVATE_KEY=
+
+# Hard cap on sponsored gas, in MIST. Default: 20000000 (0.02 SUI).
+# SPONSOR_GAS_BUDGET_CAP_MIST=20000000
+
+# Set to true to allow Ika DKG Move calls on the sponsor allowlist.
+# SPONSOR_ENABLE_DKG=false
+
+# Comma-separated Ika package IDs permitted when DKG mode is enabled.
+# IKA_ALLOWED_PACKAGES=0xdd24c62739923fbf582f49ef190b4a007f981ca6eb209ca94f3a8eaf7c611317
+
+# SUI_GRPC_URL_MAINNET=https://fullnode.mainnet.sui.io:443
+# SUI_GRPC_URL_TESTNET=https://fullnode.testnet.sui.io:443

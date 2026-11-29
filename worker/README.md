@@ -1,0 +1,94 @@
+# Sui USDC Cloudflare Worker
+
+Serves two things the Brave MV3 extension cannot do on a `chrome-extension://` origin:
+
+1. **HTTPS WaaP bridge** (`GET /` and `GET /waap-bridge`) — a real `https://` page that runs `initWaaPSui(...)` and relays the signed-in Sui address plus signatures back to the extension.
+2. **Sponsored-transaction gas station** (`POST /api/sponsor`) — a locked-down fallback when protocol-level gasless USDC is unavailable (testnet, congestion) or for Ika DKG gas.
+
+Style follows `arbuthnot-eth/passki`: TypeScript, `wrangler.jsonc`, `nodejs_compat`, observability.
+
+## Why the HTTPS bridge exists
+
+`@human.tech/waap-sdk` `WalletMessageManager.pingIframe()` posts a Silk `ready` notification to the official iframe at `https://waap.xyz` (or `https://staging.waap.xyz`) and waits **10 seconds** for a `ready` reply. That handshake does **not** complete when the parent page is `chrome-extension://…`, which is why Brave Nightly logged:
+
+```
+Uncaught (in promise) Wallet ping timed out.
+```
+
+Mounting WaaP again in the extension offscreen document would only add a second iframe and more `message` listeners. When `VITE_WAAP_BRIDGE_URL` is set, the extension **does not** mount WaaP in the offscreen page. It opens this HTTPS tab instead, then talks to it over `chrome.runtime.connect` (`externally_connectable`) with a **one-time `state` nonce** so a random site cannot spoof login.
+
+## Local development
+
+From the repo root:
+
+```bash
+cp worker/.dev.vars.example worker/.dev.vars   # optional sponsor key
+npm run worker:dev
+```
+
+This builds `worker/public/bridge.js` and starts Wrangler at <http://localhost:8787>. Check:
+
+```bash
+curl -i http://localhost:8787/health
+curl -i http://localhost:8787/waap-bridge
+```
+
+### HTTPS via cloudflared (recommended for WaaP)
+
+WaaP is more reliable on `https://` than on `http://localhost`. In a second terminal:
+
+```bash
+cloudflared tunnel --url http://localhost:8787
+```
+
+cloudflared prints a `https://<random>.trycloudflare.com` URL. Use that as the extension bridge URL (popup field, or `VITE_WAAP_BRIDGE_URL` at build time). The MV3 manifest already allows `https://*.trycloudflare.com/*` in `externally_connectable`.
+
+Then load the unpacked extension from `dist/` and click **Continue with WaaP**.
+
+If the hostname is issued but the page returns Cloudflare **530**, the connector could not reach the tunnel edge. Quick tunnels need outbound **UDP/TCP 7844** to `*.v2.argotunnel.com`. `--protocol http2` is worth trying when only QUIC is blocked; it still uses 7844, so a network that blocks that port entirely cannot serve trycloudflare.com and should use a named tunnel or `wrangler deploy` to `*.workers.dev` instead.
+
+### Deploy
+
+```bash
+npx wrangler login
+npx wrangler secret put SPONSOR_PRIVATE_KEY --config worker/wrangler.jsonc
+npm run worker:deploy
+```
+
+The result is `https://sui-usdc-worker.<account>.workers.dev`. Put that URL in `VITE_WAAP_BRIDGE_URL` and `VITE_SPONSOR_URL` (append `/api/sponsor` for the latter), then rebuild the extension.
+
+## `POST /api/sponsor`
+
+Body:
+
+```json
+{
+  "transactionBlockB64": "<base64 BCS>",
+  "sender": "0x…",
+  "network": "testnet",
+  "mode": "usdc"
+}
+```
+
+`mode` is `usdc` (default) or `dkg` (Ika coordinator Move calls; requires `SPONSOR_ENABLE_DKG=true`).
+
+Anti-abuse checks:
+
+- PTB may only contain `MoveCall`, `TransferObjects`, `SplitCoins`, `MergeCoins`
+- USDC Move calls must be allowlisted (`0x2::balance::send_funds`, coin/pay split-merge, etc.) with the canonical Circle USDC type
+- `tx.gas` as a command input is rejected
+- Gas budget may not exceed `SPONSOR_GAS_BUDGET_CAP_MIST` (default 0.02 SUI)
+- 10 requests / 60s per sender and per IP
+- The Worker co-signs with `SPONSOR_PRIVATE_KEY` and never sees user keys
+
+If the secret is unset, the endpoint returns `503` and the WaaP bridge still works.
+
+## Scripts (repo root)
+
+| Script | What it does |
+| --- | --- |
+| `npm run worker:bridge` | Bundle the browser WaaP page to `worker/public/bridge.js` |
+| `npm run worker:dev` | Build the bridge and run `wrangler dev` |
+| `npm run worker:typecheck` | Typecheck Worker isolate sources |
+| `npm run worker:test` | Allowlist, nonce, and rate-limit unit tests |
+| `npm run worker:deploy` | Build the bridge and `wrangler deploy` |

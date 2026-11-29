@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getDefaultNetwork, type SuiNetwork } from '../shared/config';
+import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../shared/config';
 import { extCall } from '../shared/client';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
-import { saveStoredSession } from '../shared/session';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
-import { initWaapWallet } from '../shared/waap';
-import { getCrossChainStatus } from '../shared/ika';
 
 type Mode = 'popup' | 'sidepanel' | 'onboarding';
 type View = 'home' | 'send' | 'receive';
@@ -30,6 +27,7 @@ export function App({ mode }: { mode: Mode }) {
   const [resolved, setResolved] = useState<string | null>(null);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
   const [ikaBusy, setIkaBusy] = useState<string | null>(null);
+  const [bridgeUrl, setBridgeUrl] = useState(session?.bridgeUrl ?? getConfiguredBridgeUrl());
 
   const refresh = useCallback(async () => {
     const next = await extCall<WalletSession>({ type: 'GET_SESSION' });
@@ -38,7 +36,9 @@ export function App({ mode }: { mode: Mode }) {
   }, []);
 
   useEffect(() => {
-    void refresh().catch((err: unknown) => {
+    void refresh().then((s) => {
+      if (s?.bridgeUrl) setBridgeUrl(s.bridgeUrl);
+    }).catch((err: unknown) => {
       setError(err instanceof Error ? err.message : String(err));
     });
     const onChange = () => { void refresh(); };
@@ -53,35 +53,18 @@ export function App({ mode }: { mode: Mode }) {
 
   const connect = async () => {
     setError(null);
-    if (mode !== 'onboarding') {
-      await extCall({ type: 'OPEN_ONBOARDING' });
-      window.close?.();
-      return;
-    }
-    setBusy('Opening WaaP…');
+    setBusy('Opening the HTTPS WaaP bridge…');
     try {
-      const handle = await initWaapWallet();
-      setBusy('Complete social login in WaaP…');
-      const accounts = await handle.connect();
-      const primary = accounts[0];
-      if (!primary) throw new Error('WaaP login did not return a Sui account.');
-      let ika: IkaStatus | undefined;
-      try {
-        ika = await getCrossChainStatus(primary.address, network);
-      } catch {
-        ika = undefined;
+      if (bridgeUrl.trim()) {
+        await extCall({ type: 'SET_BRIDGE_URL', url: bridgeUrl.trim() });
       }
-      await saveStoredSession({
-        account: {
-          address: primary.address,
-          label: primary.label,
-          accounts: accounts.map((a) => a.address),
-        },
-        connectedAt: Date.now(),
-        ika,
-        network,
-      });
-      setNotice('Signed in. Keys stay in WaaP — this extension never sees a seed phrase.');
+      const next = await extCall<WalletSession>({ type: 'CONNECT_WAAP' });
+      setSession(next);
+      if (next.connected) {
+        setNotice('Signed in. Keys stay in WaaP — this extension never sees a seed phrase.');
+      } else {
+        setNotice('Complete sign-in in the HTTPS WaaP tab, then come back here.');
+      }
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -170,7 +153,7 @@ export function App({ mode }: { mode: Mode }) {
 
   if (!session && !error) {
     return (
-      <div className="app">
+      <div className="app" data-mode={mode}>
         <div className="hero"><p>Loading your wallet…</p></div>
       </div>
     );
@@ -178,7 +161,7 @@ export function App({ mode }: { mode: Mode }) {
 
   if (!connected) {
     return (
-      <div className="app">
+      <div className="app" data-mode={mode}>
         <div className="topbar">
           <div className="brand"><span className="logo">$</span> Sui USDC</div>
           <select className="network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
@@ -189,6 +172,17 @@ export function App({ mode }: { mode: Mode }) {
         <div className="hero">
           <h1>Send USDC with no network fee.</h1>
           <p>Sign in with the social account you already use. No seed phrases. Keys stay inside WaaP’s MPC boundary.</p>
+        </div>
+        <div className="card">
+          <div className="field">
+            <label>WaaP bridge URL (Cloudflare Worker or cloudflared)</label>
+            <input
+              value={bridgeUrl}
+              placeholder="http://localhost:8787"
+              onChange={(e) => setBridgeUrl(e.target.value)}
+            />
+            <span className="muted">WaaP cannot log in from chrome-extension://. This HTTPS page is required.</span>
+          </div>
         </div>
         <div className="socials">
           <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void connect()}>
@@ -208,7 +202,7 @@ export function App({ mode }: { mode: Mode }) {
   }
 
   return (
-    <div className="app">
+    <div className="app" data-mode={mode}>
       <div className="topbar">
         <div className="brand"><span className="logo">$</span> {title}</div>
         <select className="network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>

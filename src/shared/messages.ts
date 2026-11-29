@@ -34,6 +34,8 @@ export interface WalletSession {
   usdcBalanceUnits?: string;
   ika?: IkaStatus;
   waapReady: boolean;
+  bridgeUrl?: string;
+  bridgeConnected?: boolean;
 }
 
 export interface SendResult {
@@ -56,6 +58,7 @@ export type ExtRequest =
   | { type: 'PROVISION_IKA'; curve?: IkaCurveName }
   | { type: 'OPEN_ONBOARDING' }
   | { type: 'OPEN_SIDEPANEL' }
+  | { type: 'SET_BRIDGE_URL'; url: string }
   | { type: 'DAPP_CONNECT' }
   | { type: 'DAPP_DISCONNECT' }
   | { type: 'DAPP_SIGN_TRANSACTION'; transactionBlock: string; account?: string }

@@ -30,5 +30,23 @@ if (await exists(pagesSrc)) {
 }
 
 const manifestSrc = await readFile(join(root, 'src/manifest.json'), 'utf8');
-await writeFile(join(dist, 'manifest.json'), manifestSrc);
+const manifest = JSON.parse(manifestSrc);
+const bridgeUrl = process.env.VITE_WAAP_BRIDGE_URL;
+if (bridgeUrl && bridgeUrl !== 'off') {
+  try {
+    const origin = new URL(bridgeUrl).origin;
+    const match = `${origin}/*`;
+    manifest.externally_connectable ??= { matches: [] };
+    manifest.externally_connectable.matches ??= [];
+    if (!manifest.externally_connectable.matches.includes(match)) {
+      manifest.externally_connectable.matches.push(match);
+    }
+    if (!manifest.host_permissions.includes(match)) {
+      manifest.host_permissions.push(match);
+    }
+  } catch (error) {
+    console.warn('Could not add VITE_WAAP_BRIDGE_URL to externally_connectable:', error);
+  }
+}
+await writeFile(join(dist, 'manifest.json'), JSON.stringify(manifest, null, 2));
 console.log('Copied icons, pages, and manifest into dist/');

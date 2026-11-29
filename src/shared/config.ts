@@ -85,8 +85,28 @@ export function useWaapStaging(): boolean {
   return envString('VITE_WAAP_STAGING') === 'true';
 }
 
-export function getSponsorUrl(): string | undefined {
-  return envString('VITE_SPONSOR_URL');
+export const DEFAULT_BRIDGE_URL = 'http://localhost:8787';
+
+export function getConfiguredBridgeUrl(): string {
+  return envString('VITE_WAAP_BRIDGE_URL') ?? DEFAULT_BRIDGE_URL;
+}
+
+export function trimTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+/** HTTPS WaaP bridge origin. Empty only if explicitly disabled with "off". */
+export function getBridgeUrl(override?: string): string | undefined {
+  const raw = (override ?? getConfiguredBridgeUrl()).trim();
+  if (!raw || raw === 'off') return undefined;
+  return trimTrailingSlash(raw);
+}
+
+export function getSponsorUrl(bridgeUrl?: string): string | undefined {
+  const explicit = envString('VITE_SPONSOR_URL');
+  if (explicit) return explicit;
+  const bridge = getBridgeUrl(bridgeUrl);
+  return bridge ? `${bridge}/api/sponsor` : undefined;
 }
 
 export function getDenyListUrl(): string | undefined {

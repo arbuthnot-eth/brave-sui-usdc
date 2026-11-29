@@ -7,10 +7,16 @@
   "scripts": {
     "clean": "rm -rf dist",
     "dev": "vite build --watch",
-    "build": "npm run clean && tsc --noEmit && vite build && node scripts/build-scripts.mjs && node scripts/copy-static.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "build": "npm run clean && tsc --noEmit && tsc --noEmit -p worker/tsconfig.json && vite build && node scripts/build-scripts.mjs && node scripts/copy-static.mjs && npm run worker:bridge",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p worker/tsconfig.json",
+    "test": "vitest run && vitest run --config worker/vitest.config.ts",
+    "test:watch": "vitest",
+    "worker:bridge": "vite build --config worker/vite.bridge.config.ts",
+    "worker:dev": "npm run worker:bridge && wrangler dev --config worker/wrangler.jsonc",
+    "worker:typecheck": "tsc --noEmit -p worker/tsconfig.json",
+    "worker:test": "vitest run --config worker/vitest.config.ts",
+    "worker:deploy": "npm run worker:bridge && wrangler deploy --config worker/wrangler.jsonc",
+    "worker:dry-run": "npm run worker:bridge && wrangler deploy --dry-run --config worker/wrangler.jsonc"
   },
   "engines": {
     "node": ">=20"
@@ -35,9 +41,12 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.3",
     "vite": "^6.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^3.0.0",
+    "wrangler": "^4.50.0",
+    "@cloudflare/workers-types": "latest"
   },
   "allowScripts": {
-    "esbuild@0.25.12": true
+    "esbuild@0.28.2": true,
+    "workerd@1.20261127.1": true
   }
 }
