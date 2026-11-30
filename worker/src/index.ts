@@ -32,7 +32,13 @@
  *   GET  /api/v1/models
  *   GET  /api/v1/byo-key      — official client-direct BYO-key policy (keys never stored)
  *   POST /api/v1/chat/completions — 402 / X-PAYMENT to the host payout address
+ *   POST /api/ambassadors/register
+ *   GET  /api/ambassadors
+ *   POST /api/bounties/create
+ *   POST /api/bounties/:id/prepare-payout
+ *   POST /api/bounties/:id/mark-paid
  */
+
 
 
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
@@ -58,6 +64,7 @@ import { handleX402 } from './x402';
 import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
 import { handleMcp } from './mcp';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
+import { handleAmbassadorRoutes } from './ambassadors';
 
 export { StrawmanAgentDO };
 
@@ -146,6 +153,7 @@ export default {
         x402: true,
         mcp: true,
         modelRouter: true,
+        ambassadors: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -438,6 +446,9 @@ export default {
     if (url.pathname === '/api/v1/chat/completions') {
       return handleChatCompletions(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
     }
+
+    const ambassadorResponse = await handleAmbassadorRoutes(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
+    if (ambassadorResponse) return ambassadorResponse;
 
     if (url.pathname.startsWith('/api/agents/')) {
       const routed = await routeStrawmanAgent(request, env, corsHeaders(origin, env, 'GET, POST, PUT, OPTIONS'));

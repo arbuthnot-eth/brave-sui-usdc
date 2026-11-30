@@ -277,3 +277,6 @@ button { cursor: pointer; }
 .mcp-endpoint { font-size: 11px; word-break: break-all; margin: 8px 0; }
 .mcp-copy-row { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; }
 .host-model-card .chip { margin: 8px 0 10px; }
+
+.ambassadors-sub { font-size: 13px; margin: 12px 0 8px; }
+.ambassadors-card .file-row { align-items: flex-start; }

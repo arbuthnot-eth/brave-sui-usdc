@@ -9,6 +9,7 @@ import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
+import { AmbassadorsPanel } from './AmbassadorsPanel';
 import { AskAiPanel } from './AskAiPanel';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
 
@@ -726,6 +727,7 @@ export function App({ mode }: { mode: Mode }) {
       ) : null}
 
       {view === 'agents' ? (
+        <>
         <AgentsPanel
           owner={session!.account!.address}
           network={network}
@@ -733,6 +735,19 @@ export function App({ mode }: { mode: Mode }) {
           onError={setError}
           onNotice={setNotice}
         />
+        <AmbassadorsPanel
+          bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
+          onError={setError}
+          onNotice={setNotice}
+          onPreparePayout={(to, amountUsdc, resolvedAddress) => {
+            setRecipient(to);
+            setAmount(amountUsdc);
+            setResolved(resolvedAddress);
+            setSendResult(null);
+            setView('send');
+          }}
+        />
+        </>
       ) : null}
 
       {view === 'memory' ? (

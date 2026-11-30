@@ -19,6 +19,7 @@ import { getPublicTank } from './gas-tank';
 import { handleEnsLookup } from './lookup';
 import { listProviders } from './model-router';
 import { kvRuntimeStore, loadRuntimeState, routeStrawmanAgent, strawmanRuntimeEnabled } from './strawman-agent-do';
+import { listAmbassadors, listBounties, prepareBountyPayout } from './ambassadors';
 import { challengeFor, parseX402Network } from './x402';
 
 export const MCP_TOOLS = [
@@ -75,6 +76,20 @@ export const MCP_TOOLS = [
         amount: { type: 'string', description: 'USDC amount (coins or base units)' },
       },
       required: ['to', 'amount'],
+    },
+  },
+  {
+    name: 'list_ambassador_bounties' as const,
+    description: 'List registered cross-chain ambassadors and their open, verified, ready-to-pay, or paid USDC bounties.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'prepare_ambassador_payout' as const,
+    description: 'Build an unsigned zero-fee 0x2::balance::send_funds payout plan and a Walrus-ready audit receipt for an ambassador bounty. Never auto-signs.',
+    inputSchema: {
+      type: 'object',
+      properties: { bountyId: { type: 'string' } },
+      required: ['bountyId'],
     },
   },
 ];
@@ -281,6 +296,27 @@ async function callMcpTool(
           vaultId: policy.vaultId,
         },
         runtime,
+      };
+    }
+    case 'list_ambassador_bounties': {
+      const [ambassadors, bounties] = await Promise.all([listAmbassadors(env), listBounties(env)]);
+      return {
+        ok: true,
+        summary: `${ambassadors.length} ambassador(s), ${bounties.length} bounty(ies).`,
+        ambassadors,
+        bounties,
+      };
+    }
+    case 'prepare_ambassador_payout': {
+      const bountyId = String(args.bountyId ?? args.id ?? '').trim();
+      if (!bountyId) return { ok: false, summary: 'Missing bountyId' };
+      const { plan, bounty } = await prepareBountyPayout(bountyId, env);
+      return {
+        ok: true,
+        summary: `Prepared unsigned ${plan.amountUsdc} USDC payout to ${plan.resolvedSuiAddress}. Auto-sign is disabled.`,
+        plan,
+        bounty,
+        autoSign: false,
       };
     }
     case 'draft_zero_fee_usdc_send': {

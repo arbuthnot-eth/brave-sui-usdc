@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  typescript-and-worker:
+    name: typescript-and-worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  native-cpp-ens:
+    name: native-cpp-ens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install g++ and cmake
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake
+      - name: Configure, build, and test ENS C++20 library with ASan/UBSan
+        run: |
+          cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens_multichain_cpp \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENS_ENABLE_SANITIZERS=ON
+          cmake --build .tmp-native-build/ens_multichain_cpp
+          .tmp-native-build/ens_multichain_cpp/ens_multichain_unittest
+
+  native-rust-sui-ffi:
+    name: native-rust-sui-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install g++ for the C++ FFI integration test
+        run: sudo apt-get update && sudo apt-get install -y g++
+      - name: Rust unit tests
+        run: CARGO_TARGET_DIR=.tmp-native-build/sui_core_ffi cargo test --manifest-path native/sui_core_ffi/Cargo.toml
+      - name: C++ FFI integration test linked against libsui_core_ffi.a
+        run: native/sui_core_ffi/run_ffi_test.sh

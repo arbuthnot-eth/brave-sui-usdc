@@ -1,5 +1,6 @@
 # Brave Sui USDC
 
+[![CI](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml/badge.svg)](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and a Cloudflare Worker that bridges human-controlled Web3 keys to an autonomous Web4 agentic layer.
@@ -102,6 +103,18 @@ cloudflared tunnel --url http://localhost:8787
 ```
 
 The durable `AGENT_STORE` KV namespace is `c659a2c0949f4eef9388a5a390de68f9`. The `STRAWMAN_AGENTS` Durable Object binding is declared in `worker/wrangler.jsonc`; if a live deploy cannot attach the SQLite migration, those routes fall back to KV automatically.
+
+## Cross-Chain Ambassador Bounty & Payout
+
+An Ohio LLC hiring cross-chain ambassadors can pay them in protocol-gasless Circle USDC for open-source Brave Browser Wallet work (`brave/brave-core`, `arbuthnot-eth/*`, and other public GitHub PRs).
+
+1. `POST /api/ambassadors/register` — GitHub handle plus a `.eth` (Sui coin type 784), `.sui`, or raw Sui payout alias. The Worker resolves the address through the existing ENS / SuiNS lookup.
+2. `POST /api/bounties/create` — attach a GitHub PR URL and a USDC amount (≥ 0.01). When the URL is a public GitHub pull request, the Worker optionally reads `https://api.github.com/repos/{owner}/{repo}/pulls/{number}` and marks the bounty `pr_verified`.
+3. **Prepare Zero-Fee Payout** (popup Agents tab, `POST /api/bounties/:id/prepare-payout`, or the MCP tool `prepare_ambassador_payout`) builds an **unsigned** `0x2::balance::send_funds` preview and an immutable audit receipt (LLC bounty ID, PR URL, recipient alias + Sui address, amount, timestamp) ready to pin to Walrus (`PUT /api/walrus/publish`) for bookkeeping, 1099-NEC, and W-8BEN records.
+4. Brandon approves the draft in the Send tab with Passkey, Brave Wallet, or WaaP. Nothing is auto-signed.
+5. `POST /api/bounties/:id/mark-paid` records the Sui `txDigest` and optional `walrusReceiptBlobId`.
+
+MCP tools `list_ambassador_bounties` and `prepare_ambassador_payout` are available at `POST /api/mcp` so Cursor or Claude Code can operate the same workflow under a scoped AgentCap.
 
 ## Setup
 

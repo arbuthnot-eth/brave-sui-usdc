@@ -24,6 +24,7 @@
     "src/ai-chat.ts",
     "src/x402.ts",
     "src/model-router.ts",
+    "src/ambassadors.ts",
     "src/mcp.ts",
     "worker-env.d.ts"
   ]

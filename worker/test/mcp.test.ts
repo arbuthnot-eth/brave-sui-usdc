@@ -47,6 +47,8 @@ describe('MCP JSON-RPC 2.0', () => {
       'list_hosted_models',
       'agent_state',
       'draft_zero_fee_usdc_send',
+      'list_ambassador_bounties',
+      'prepare_ambassador_payout',
     ]);
   });
 
