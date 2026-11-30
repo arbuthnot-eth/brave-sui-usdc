@@ -1,11 +1,12 @@
-# Atlas — Cloudflare Edge Plane (script: atlas)
+# Atlas — Cloudflare Edge Plane for Brave Shield Agents (script: atlas)
 
-Serves two things the Brave MV3 extension cannot do on a `chrome-extension://` origin:
+Serves the public Brave Shield Agents surface plus the HTTPS APIs the Brave MV3 extension cannot host on a `chrome-extension://` origin:
 
-1. **HTTPS auth bridge** (`GET /`, `GET /auth-bridge`, and `GET /waap-bridge`) — a real `https://` page for Sui native passkeys (`rpId = location.hostname`), Wallet Standard / Brave Wallet connect, and optional WaaP social login. The private key never leaves the authenticator or wallet. `/waap-bridge` stays for backward compatibility.
-2. **Sponsored-transaction gas station** (`POST /api/sponsor`) — a locked-down fallback when protocol-level gasless USDC is unavailable (testnet, congestion) or for Ika DKG gas.
-3. **Walrus proxy** (`PUT /api/walrus/publish`, `GET /api/walrus/blobs/:id`) — CORS-clean upload/download for the extension (testnet public publisher, or `WALRUS_PUBLISHER_URL` on mainnet).
-4. **Strawman agent runner** (`POST /api/agent/register`, `POST /api/agent/run`, `DELETE /api/agent/:id`) — holds only the disposable agent key in the `AGENT_STORE` KV namespace (`sui-usdc-agent-store`), enforces scope/expiry/revocation (KV `expiration` follows `expiresMs`; revoke deletes immediately), and never stores a WaaP, passkey, or Ika root key. Optional at-rest AES-GCM with the `AGENT_STORE_KEY` secret. Falls back to an in-memory Map when the binding is absent (unit tests / local).
+1. **Brave Shield Agents landing** (`GET /`) — interactive Live Shield Console (edge telemetry + wallet-firewall / tx inspector sandbox). Same-origin `/shield-console.js`, no external CDNs, tight CSP so it stays fast with Brave Shields on Strict.
+2. **HTTPS auth bridge** (`GET /auth-bridge` and `GET /waap-bridge`) — a real `https://` page for Sui native passkeys (`rpId = location.hostname`), Wallet Standard / Brave Wallet connect, and optional WaaP social login. The private key never leaves the authenticator or wallet. `/waap-bridge` stays for backward compatibility.
+3. **Sponsored-transaction gas station** (`POST /api/sponsor`) — a locked-down fallback when protocol-level gasless USDC is unavailable (testnet, congestion) or for Ika DKG gas.
+4. **Walrus proxy** (`PUT /api/walrus/publish`, `GET /api/walrus/blobs/:id`) — CORS-clean upload/download for the extension (testnet public publisher, or `WALRUS_PUBLISHER_URL` on mainnet).
+5. **Strawman agent runner** (`POST /api/agent/register`, `POST /api/agent/run`, `DELETE /api/agent/:id`) — holds only the disposable agent key in the `AGENT_STORE` KV namespace (`sui-usdc-agent-store`), enforces scope/expiry/revocation (KV `expiration` follows `expiresMs`; revoke deletes immediately), and never stores a WaaP, passkey, or Ika root key. Optional at-rest AES-GCM with the `AGENT_STORE_KEY` secret. Falls back to an in-memory Map when the binding is absent (unit tests / local).
 
 Style follows `arbuthnot-eth/passki`: TypeScript, `wrangler.jsonc`, `nodejs_compat`, observability.
 
@@ -31,8 +32,9 @@ npm run worker:dev
 This builds `worker/public/bridge.js` and starts Wrangler at <http://localhost:8787>. Check:
 
 ```bash
-curl -i http://localhost:8787/health
+curl -i http://localhost:8787/
 curl -i http://localhost:8787/waap-bridge
+curl -i http://localhost:8787/health
 curl -sI http://localhost:8787/bridge.js
 ```
 
@@ -54,7 +56,7 @@ If the hostname is issued but the page returns Cloudflare **530**, the connector
 
 ### Deploy
 
-Live Atlas (hostname unchanged): <https://atlas.imbibed.workers.dev>
+Live Brave Shield Agents / Atlas (hostname unchanged): <https://atlas.imbibed.workers.dev>
 
 The extension defaults to that URL. Override with `VITE_WAAP_BRIDGE_URL=http://localhost:8787` or the popup field for local wrangler. Optional sponsor key:
 

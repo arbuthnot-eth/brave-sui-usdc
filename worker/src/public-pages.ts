@@ -103,7 +103,7 @@ export function creatorDemoHtml(origin: string): string {
       <p>This is a live Atlas creator demo on the Cloudflare Edge Plane. The page declares a payment identity with standard HTML meta tags — no tracker, no banner network, no BAT popup. A privacy-preserving browser wallet can discover <strong>${DEMO_RECIPIENT}</strong>, run anti-spoofing checks, and offer a 1-tap micro-tip. Unlocking the rest of the essay is an <code>x402</code> pay-per-read of 0.10 USDC, settled as <code>0x2::balance::send_funds</code> with a $0.00 network fee.</p>
       <article>
         <p>Creator economies should not require a platform cut or a new token. If you can resolve a name to a canonical Sui address and a human can approve an exact USDC amount, tipping is just a payment link with a conscience.</p>
-        <p>Open this page in the Sui USDC extension to see the micro-tip bar, or use WaaP below to attach a human-verified EVM / Sui identity. Nothing is signed until you approve it.</p>
+        <p>Open this page in the Brave Shield Agents extension to see the micro-tip bar, or use WaaP below to attach a human-verified EVM / Sui identity. Nothing is signed until you approve it.</p>
       </article>
       <h2>1-tap micro-tips</h2>
       <div class="tips" id="tip-buttons">
@@ -118,7 +118,7 @@ export function creatorDemoHtml(origin: string): string {
       </div>
       <p class="status" id="waap-status"></p>
     </div>`;
-  return page('Creator demo — Atlas Zero-Fee USDC', body, head);
+  return page('Creator demo — Brave Shield Agents', body, head);
 }
 
 export function payRequestHtml(input: {
@@ -139,7 +139,7 @@ export function payRequestHtml(input: {
   const body = `
     <div class="card" data-waap-page="pay" data-pay-to="${escapeHtml(input.to)}" data-pay-amount="${escapeHtml(input.amount)}" data-pay-network="${input.network}" data-pay-memo="${escapeHtml(input.memo ?? '')}" data-pay-from="${escapeHtml(input.from ?? '')}">
       <span class="badge">Atlas Pay Link · $0.00 Gas Sponsored</span>
-      <h1>Atlas zero-fee USDC payment request</h1>
+      <h1>Brave Shield Agents zero-fee USDC payment request</h1>
       ${input.error ? `<p class="err">${escapeHtml(input.error)}</p>` : ''}
       <div class="row"><span class="label">Recipient</span><span>${payRecipientHtml(input.to, input.recipientAddress, input.nameStatus)}</span></div>
       <div class="row"><span class="label">Amount</span><strong>${escapeHtml(input.amountDisplay ?? `${input.amount} USDC`)}</strong></div>
@@ -157,7 +157,7 @@ export function payRequestHtml(input: {
       </div>
       <p class="status" id="waap-status">Nothing is signed until you approve it in WaaP or the extension confirmation sheet.</p>
     </div>`;
-  return page('Atlas Pay Link', body);
+  return page('Brave Shield Agents Pay Link', body);
 }
 
 export async function resolvePaymentRecipient(input: string, env: Env): Promise<string | undefined> {

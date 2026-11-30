@@ -1,5 +1,6 @@
 /**
- * Atlas — Cloudflare Edge Plane for the Sui USDC / iUSD Brave extension.
+ * Atlas — Cloudflare Edge Plane for Brave Shield Agents
+ * (Sui USDC / iUSD wallet + agent firewall).
  * Live script name is `atlas` at https://atlas.imbibed.workers.dev
  * (AGENT_STORE KV + StrawmanAgentDO SQLite + optional AI binding).
  * Matches passki style (JSONC + TypeScript + observability).
@@ -21,7 +22,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/health", "/metrics", "/pay*", "/demo/*", "/api/*"]
+    "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/shield-console.js", "/health", "/metrics", "/pay*", "/demo/*", "/api/*"]
   },
   "ai": {
     "binding": "AI"

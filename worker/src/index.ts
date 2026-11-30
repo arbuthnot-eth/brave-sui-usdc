@@ -1,7 +1,9 @@
 /**
  * Cloudflare Worker for the Sui USDC Brave extension.
  *
- *   GET  /  or  /waap-bridge or /auth-bridge — HTTPS sign-in (passkey, Brave Wallet, WaaP)
+ *   GET  /                  — Brave Shield Agents landing + live sandbox
+ *   GET  /shield-console.js — same-origin console JS (no CDN, tight CSP)
+ *   GET  /waap-bridge or /auth-bridge — HTTPS sign-in (passkey, Brave Wallet, WaaP)
  *   GET  /bridge.js           — embedded WaaP bridge module (no ASSETS binding required)
  *   GET  /health              — liveness
  *   POST /api/sponsor         — locked-down sponsored-tx gas station
@@ -114,6 +116,7 @@ import {
   handlePayPage,
   PublicPageError,
 } from './public-pages';
+import { braveShieldAgentsLandingHtml, LANDING_HEADERS, SHIELD_CONSOLE_HEADERS, shieldConsoleJs } from './landing';
 import { UnsafeUrlError } from '../../src/shared/safe-https';
 import { ATLAS_API_VERSION, ATLAS_LEGACY_SERVICE, ATLAS_NAME, ATLAS_SERVICE } from '../../src/shared/atlas';
 
@@ -269,7 +272,15 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
       return new Response(request.method === 'HEAD' ? null : status.body, { status: 200, headers });
     }
 
-    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/waap-bridge' || url.pathname === '/auth-bridge')) {
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/') {
+      return new Response(request.method === 'HEAD' ? null : braveShieldAgentsLandingHtml(), { status: 200, headers: LANDING_HEADERS });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/shield-console.js') {
+      return new Response(request.method === 'HEAD' ? null : shieldConsoleJs(), { status: 200, headers: SHIELD_CONSOLE_HEADERS });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/waap-bridge' || url.pathname === '/auth-bridge')) {
       return new Response(request.method === 'HEAD' ? null : bridgePageHtml(), { status: 200, headers: PAGE_HEADERS });
     }
 

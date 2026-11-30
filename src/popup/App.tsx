@@ -517,7 +517,7 @@ export function App({ mode }: { mode: Mode }) {
     if (view === 'agents') return 'Agents';
     if (view === 'memory') return 'Memory';
     if (view === 'ask') return 'Ask AI';
-    return 'Sui USDC';
+    return 'Brave Shield Agents';
   }, [view, confirmPreview]);
 
   if (!session && !error) {
@@ -532,15 +532,15 @@ export function App({ mode }: { mode: Mode }) {
     return (
       <div className="app" data-mode={mode}>
         <div className="topbar">
-          <div className="brand"><span className="logo">$</span> Sui USDC</div>
+          <div className="brand"><span className="logo" aria-hidden="true">🛡</span> Brave Shield Agents</div>
           <select id="network-signed-out" name="network" className="network" aria-label="Network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
             <option value="mainnet">Mainnet</option>
             <option value="testnet">Testnet</option>
           </select>
         </div>
         <div className="hero">
-          <h1>Send USDC with no network fee.</h1>
-          <p>Biometric sign-in in Brave — no seed phrase, no cookies. Keys stay in your passkey, Brave Wallet, or WaaP.</p>
+          <h1>Brave Shield Agents.</h1>
+          <p>Browser-native privacy and wallet-firewall shields for autonomous agents. Zero-fee Sui USDC, biometric sign-in, and human-approved confirmation sheets — no auto-sign, no seed phrase, no cookies.</p>
         </div>
         <div className="card">
           <div className="field">

@@ -5,7 +5,7 @@ export function bridgePageHtml(): string {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sui USDC — Sign in on Atlas</title>
+    <title>Brave Shield Agents — Sign in</title>
     <style>
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
@@ -45,8 +45,8 @@ export function bridgePageHtml(): string {
   </head>
   <body>
     <div class="card">
-      <h1>Sui USDC</h1>
-      <p class="hint">Atlas Edge Plane</p>
+      <h1>Brave Shield Agents</h1>
+      <p class="hint">Atlas Edge Plane · WaaP / Passkey / Brave Wallet</p>
       <p id="blurb">Sign in on this HTTPS page hosted by Atlas. Passkeys stay in Brave / your device authenticator — this tab never sees a private key or seed phrase.</p>
       <div id="chooser" class="actions" hidden>
         <button type="button" class="btn-primary" id="btn-passkey-create">Create Passkey</button>

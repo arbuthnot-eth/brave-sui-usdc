@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Brave MV3 wallet for protocol-level gasless Circle USDC on Sui, with WaaP social login and Ika dWallets.",
+  "description": "Brave Shield Agents — browser-native privacy and wallet-firewall shields for autonomous AI agents, with zero-fee Sui USDC and WaaP social login.",
   "scripts": {
     "clean": "rm -rf dist",
     "dev": "vite build --watch",

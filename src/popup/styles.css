@@ -8,6 +8,8 @@
   --muted: #8d95a8;
   --usdc: #2775ca;
   --usdc-2: #4b9bff;
+  --brave: #fb542b;
+  --brave-2: #ff7a3d;
   --mint: #3ee0b0;
   --mint-dim: rgba(62, 224, 176, 0.14);
   --danger: #ff6b7a;
@@ -27,7 +29,7 @@ button { cursor: pointer; }
 .app {
   min-height: 100%;
   background:
-    radial-gradient(1200px 400px at 50% -10%, rgba(39, 117, 202, 0.28), transparent 60%),
+    radial-gradient(1200px 400px at 50% -10%, rgba(251, 84, 43, 0.22), transparent 60%),
     radial-gradient(700px 300px at 100% 100%, rgba(62, 224, 176, 0.08), transparent 50%),
     var(--bg);
   padding: 18px 18px 22px;
@@ -43,9 +45,9 @@ button { cursor: pointer; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -0.02em; }
 .logo {
   width: 32px; height: 32px; border-radius: 10px;
-  background: linear-gradient(160deg, var(--usdc-2), var(--usdc));
+  background: linear-gradient(160deg, var(--brave-2), var(--brave));
   display: grid; place-items: center; font-weight: 760; font-size: 16px;
-  box-shadow: 0 6px 16px rgba(39, 117, 202, 0.35);
+  box-shadow: 0 6px 16px rgba(251, 84, 43, 0.35);
 }
 .network {
   appearance: none;

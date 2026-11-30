@@ -83,4 +83,87 @@ describe('POST /api/tx/inspect', () => {
       '0xbbdcacd3c593d7aab7d3c9f42c4394a2f7b3e5e32a4d3a8dd5dfb2f706b2e145',
     );
   });
+
+  it('attaches a firewall verdict, risk score, and always requires human approval', async () => {
+    const safe = await inspect({
+      sender: '0x1',
+      recipient: '0x2',
+      amountBaseUnits: '1000000',
+      network: 'mainnet',
+      firewallPolicy: {
+        firstTimeRecipient: false,
+        trustedRecipients: ['0x2'],
+        perTxCapBaseUnits: '50000000',
+        dailyCapBaseUnits: '200000000',
+        dailySpentBaseUnits: '0',
+      },
+    });
+    expect(safe.status).toBe(200);
+    const safeBody = await safe.json() as {
+      ok: boolean;
+      verdict: string;
+      riskScore: number;
+      humanApprovalRequired: boolean;
+      humanApproval: { required: boolean };
+      firewall: { decision: string; labels: string[] };
+    };
+    expect(safeBody.ok).toBe(true);
+    expect(safeBody.verdict).toBe('allow');
+    expect(safeBody.riskScore).toBeLessThan(20);
+    expect(safeBody.humanApprovalRequired).toBe(true);
+    expect(safeBody.humanApproval.required).toBe(true);
+    expect(safeBody.firewall.decision).toBe('allow');
+
+    const oversized = await inspect({
+      sender: '0x1',
+      recipient: '0x2',
+      amountBaseUnits: '500000000',
+      firewallPolicy: {
+        firstTimeRecipient: true,
+        trustedRecipients: [],
+        perTxCapBaseUnits: '50000000',
+        dailyCapBaseUnits: '200000000',
+        dailySpentBaseUnits: '0',
+      },
+    });
+    expect(oversized.status).toBe(200);
+    const overBody = await oversized.json() as {
+      ok: boolean;
+      verdict: string;
+      riskScore: number;
+      humanApprovalRequired: boolean;
+      firewall: { decision: string; labels: string[] };
+    };
+    expect(overBody.ok).toBe(true);
+    expect(overBody.verdict).toBe('block');
+    expect(overBody.riskScore).toBeGreaterThanOrEqual(80);
+    expect(overBody.humanApprovalRequired).toBe(true);
+    expect(overBody.firewall.decision).toBe('block');
+    expect(overBody.firewall.labels).toEqual(expect.arrayContaining([
+      'Over per-transaction cap',
+      'Daily cap exceeded',
+      'First-time recipient',
+    ]));
+
+    const poison = await inspect({
+      sender: '0x1',
+      recipient: '0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789',
+      amountBaseUnits: '1000000',
+      knownAddresses: ['0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'],
+      firewallPolicy: {
+        firstTimeRecipient: true,
+        trustedRecipients: ['0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'],
+      },
+    });
+    expect(poison.status).toBe(400);
+    const poisonBody = await poison.json() as {
+      ok: boolean;
+      code: string;
+      verdict: string;
+      riskScore: number;
+      humanApprovalRequired: boolean;
+    };
+    expect(poisonBody).toMatchObject({ ok: false, code: 'ADDRESS_POISONING', verdict: 'block', humanApprovalRequired: true });
+    expect(poisonBody.riskScore).toBeGreaterThanOrEqual(90);
+  });
 });

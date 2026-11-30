@@ -1,9 +1,11 @@
-# Brave Sui USDC
+# Brave Shield Agents
 
 [![CI](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml/badge.svg)](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and **Atlas**, a Cloudflare Edge Plane that bridges human-controlled Web3 keys to an autonomous Web4 agentic layer.
+Browser-native privacy and wallet-firewall shields for autonomous AI agents.
+
+A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and **Atlas**, the Cloudflare Edge Plane that hosts the live **Brave Shield Agents** sandbox. Humans keep the keys. Agents act only inside a budget you already signed. USDC transfers are never auto-signed.
 
 - **Web3 — Human-Controlled Core** (`passki` & Brave Wallet): passkeys, Brave Wallet / Brave Solana, WaaP, protocol-level zero-fee Sui USDC, ENSIP-9/19 multichain usernames, Ika dWallets, and `native/` C++20 + Rust FFI written to land in `brave-core`.
 - **Web4 — Autonomous Agentic Layer**: Lastbook-style local-first AI, **Atlas** (Cloudflare Workers + SQLite Durable Objects + Alarms + Workers AI Gemma), Sui `AgentCap` + `sui::allowance`, Personal Gas & IKA Tank, Walrus + Seal + Nautilus TEE verification, and **x402 zero-fee Sui USDC (iUSD rails) agentic payments**.
@@ -14,7 +16,7 @@ Humans keep the keys. Scoped strawman agents act inside a budget you already sig
 
 See also [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
 
-Live Atlas: [`https://atlas.imbibed.workers.dev`](https://atlas.imbibed.workers.dev) (Cloudflare script `atlas` on the `imbibed` account)
+Live Brave Shield Agents (Atlas edge): [`https://atlas.imbibed.workers.dev`](https://atlas.imbibed.workers.dev) — Cloudflare script `atlas` on the `imbibed` account. The WaaP sign-in bridge stays at [`/waap-bridge`](https://atlas.imbibed.workers.dev/waap-bridge).
 
 ## Web3 — Human-Controlled Core
 
@@ -103,7 +105,7 @@ The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `s
 
 ## Atlas — Cloudflare Reference Architecture
 
-**Atlas** is the branded Cloudflare Edge Plane in front of this wallet. The live script is `atlas` at `https://atlas.imbibed.workers.dev`. Health and edge-status identify the product as `name: "Atlas"`, `service: "atlas"`, with `legacyService: "sui-usdc-worker"` for older clients.
+**Atlas** is the Cloudflare Edge Plane behind **Brave Shield Agents**. The live script is `atlas` at `https://atlas.imbibed.workers.dev`. `GET /` is the interactive landing and Live Shield Console. Health and edge-status identify the plane as `name: "Atlas"`, `service: "atlas"`, with `legacyService: "sui-usdc-worker"` for older clients.
 
 This is a reusable, customer-ready reference implementation of the Cloudflare Developer Platform — the same shape a Forward Deployed Engineer would leave with a design partner.
 
@@ -118,7 +120,7 @@ Brave Wallet / passki / WaaP     Atlas (Cloudflare Edge Plane)        Chains & i
 
 | Pillar | What ships | Why it is here |
 | --- | --- | --- |
-| **Workers** | `worker/` script `atlas` at `https://atlas.imbibed.workers.dev`, `nodejs_compat`, smart placement, `observability.enabled` | One isolate serves the auth bridge, pay links, x402, MCP, and inference quotes. |
+| **Workers** | `worker/` script `atlas` at `https://atlas.imbibed.workers.dev`, `nodejs_compat`, smart placement, `observability.enabled` | One isolate serves the Brave Shield Agents landing, auth bridge, pay links, x402, MCP, and inference quotes. |
 | **KV** | `AGENT_STORE` `883b53cca0be456bbf8fe1c320d1a123` (`atlas-agent-store`) | Agent keys, rental receipts, and flag-safe fallbacks when a unit test has no DO. |
 | **SQLite Durable Objects + Alarms** | `StrawmanAgentDO` on script `atlas` (`new_sqlite_classes`, tag `v1-strawman-agent-do`) | Strongly consistent `leases`, `x402_receipts` (replay-safe), `tank_ledger`, `firewall_audit`, `feature_flags`. `alarm()` expires leases and reschedules the next active expiry. |
 | **Workers AI Gemma** | `[ai] binding = "AI"` and `engine: "cloudflare-workers-ai"` | Official current models, default `@cf/google/gemma-4-26b-a4b-it`, plus `@cf/aisingapore/gemma-sea-lion-v4-27b-it`. Deprecated LoRA/Gemma 3 IDs are catalogued, not routed. |
@@ -148,7 +150,7 @@ npm run worker:dev
 cloudflared tunnel --url http://localhost:8787
 ```
 
-Atlas also serves the HTTPS auth bridge, `POST /api/sponsor`, `/api/walrus/*`, ENS/MVR lookup, the Gas & IKA Tank, `/api/agent/*`, `/api/agents/:id/*`, `/api/ai/chat`, x402, `/api/mcp`, pay links, creator discovery, and ToS-compliant model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Smoke: `/health`, `/api/cf/edge-status`, `/api/v1/flags`, `/metrics`, `/api/v1/slo`, `/api/v1/models`. Commands: [`worker/README.md`](worker/README.md).
+Atlas also serves the HTTPS auth bridge (`/waap-bridge`, `/auth-bridge`), `POST /api/sponsor`, `/api/walrus/*`, ENS/MVR lookup, the Gas & IKA Tank, `/api/agent/*`, `/api/agents/:id/*`, `/api/ai/chat`, x402, `/api/mcp`, pay links, creator discovery, and ToS-compliant model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Smoke: `/`, `/waap-bridge`, `/health`, `/api/cf/edge-status`, `/api/v1/flags`, `/metrics`, `/api/v1/slo`, `/api/v1/models`, `POST /api/tx/inspect`. Commands: [`worker/README.md`](worker/README.md).
 
 ## Cross-Chain Ambassador Bounty & Payout
 
