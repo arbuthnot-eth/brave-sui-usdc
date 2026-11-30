@@ -1120,7 +1120,10 @@ export function App({ mode }: { mode: Mode }) {
             ...(session?.ensName || session?.account?.ensName ? [{ name: session.ensName ?? session.account?.ensName ?? '', address: session.account!.address, kind: 'ens' }] : []),
             ...(session?.solanaAddress || session?.account?.solanaAddress ? [{ name: 'solana', address: (session.solanaAddress ?? session.account?.solanaAddress) as string, kind: 'sol' }] : []),
           ]}
+          firewall={firewall}
           onError={setError}
+          onNotice={setNotice}
+          onReviewPayment={(input) => void reviewSend({ recipient: input.recipient, amount: input.amount, resolved: input.resolved })}
         />
       ) : null}
 

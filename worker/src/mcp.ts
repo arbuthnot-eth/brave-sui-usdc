@@ -21,7 +21,9 @@ import { listProviders } from './model-router';
 import { kvRuntimeStore, loadRuntimeState, routeStrawmanAgent, strawmanRuntimeEnabled } from './strawman-agent-do';
 import { listAmbassadors, listBounties, prepareBountyPayout } from './ambassadors';
 import { handleMvrResolve, parseMvrNetwork } from './mvr';
-import { challengeFor, parseX402Network } from './x402';
+import { challengeFor, merchantFor, parseX402Network } from './x402';
+import { quoteToMcpSummary, parseQuoteBody } from './rentals';
+import { catalogGoogleStrawman, quoteGoogleStrawman } from '../../src/shared/google-strawman';
 
 export const MCP_TOOLS = [
   {
@@ -44,13 +46,20 @@ export const MCP_TOOLS = [
   },
   {
     name: 'x402_resource_quote' as const,
-    description: 'Fetch HTTP 402 payment requirements for a zero-fee Sui USDC (0x2::balance::send_funds) resource.',
+    description: 'Quote a zero-fee Sui USDC x402 payment: a generic resource, a Google Strawman pay-per-inference call (local Gemma), or a local compute rental lease (15m / 1h / 4h). Returns an unsigned preview. Never auto-signs. Consumer Google subscriptions are rejected; BYO official Gemini keys stay on-device.',
     inputSchema: {
       type: 'object',
       properties: {
         resource: { type: 'string' },
         network: { type: 'string', description: 'sui:testnet or sui:mainnet' },
         payTo: { type: 'string' },
+        mode: { type: 'string', description: 'resource (default), inference, or rental' },
+        model: { type: 'string', description: 'gemma-3-27b-it, gemma-3-12b-it, gemma-3-4b-it, gemma-2-27b-it, or custom' },
+        engine: { type: 'string', description: 'ollama, vllm, llama.cpp, sglang, or nautilus-tee' },
+        target: { type: 'string', description: 'local-gemma or byo-gemini' },
+        maxTokens: { type: 'number' },
+        duration: { type: 'string', description: '15m, 1h, or 4h for rental mode' },
+        from: { type: 'string', description: 'Optional payer address; required to compute the official intent digest' },
       },
     },
   },
@@ -260,6 +269,17 @@ async function callMcpTool(
       };
     }
     case 'x402_resource_quote': {
+      const mode = String(args.mode ?? '').trim();
+      const resourceHint = String(args.resource ?? '');
+      const wantsStrawman = mode === 'inference' || mode === 'rental'
+        || resourceHint.includes('/api/inference') || resourceHint.includes('/api/rentals');
+      if (wantsStrawman) {
+        const quote = quoteGoogleStrawman({
+          ...parseQuoteBody(args, merchantFor(env)),
+          mode: mode === 'rental' || resourceHint.includes('/api/rentals') ? 'rental' : 'inference',
+        });
+        return quoteToMcpSummary(quote);
+      }
       const network = parseX402Network(args.network);
       const challenge = challengeFor({
         network,
@@ -276,6 +296,7 @@ async function callMcpTool(
           ? 'No self-hosted open-weights model hosts are registered yet.'
           : `${providers.length} self-hosted open-weights host(s) listed. Consumer subscriptions are never proxied.`,
         data: providers,
+        googleStrawman: catalogGoogleStrawman(),
         byoKey: BYO_KEY_POLICY,
       };
     }

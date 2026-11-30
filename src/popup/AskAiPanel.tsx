@@ -13,6 +13,8 @@ import {
 } from '../shared/local-ai';
 import type { IkaStatus } from '../shared/messages';
 import { loadVaultState } from '../shared/vault-store';
+import type { StoredFirewall } from '../shared/walletFirewall';
+import { GoogleStrawmanPanel } from './GoogleStrawmanPanel';
 import { UseAnywhereMcpCard } from './McpAndHostCards';
 
 interface Props {
@@ -22,7 +24,10 @@ interface Props {
   tank?: PublicGasIkaTank | null;
   ika?: IkaStatus;
   aliases?: Array<{ name: string; address: string; kind?: string }>;
+  firewall?: StoredFirewall | null;
   onError: (message: string | null) => void;
+  onNotice?: (message: string | null) => void;
+  onReviewPayment?: (input: { recipient: string; amount: string; resolved?: string }) => void;
 }
 
 interface ChatLine {
@@ -43,7 +48,7 @@ function workerOrigin(bridgeUrl?: string): string {
   return (bridgeUrl || getConfiguredBridgeUrl()).replace(/\/+$/, '');
 }
 
-export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, onError }: Props) {
+export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, firewall, onError, onNotice, onReviewPayment }: Props) {
   const [backend, setBackend] = useState<AiBackend>('local-retrieval');
   const [inferenceUrl, setInferenceUrl] = useState('http://127.0.0.1:11434');
   const [shareVault, setShareVault] = useState(false);
@@ -224,6 +229,17 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, onEr
         </button>
       </form>
     </div>
+    {onReviewPayment ? (
+      <GoogleStrawmanPanel
+        owner={owner}
+        network={network}
+        bridgeUrl={bridgeUrl}
+        firewall={firewall}
+        onError={onError}
+        onNotice={onNotice}
+        onReviewPayment={onReviewPayment}
+      />
+    ) : null}
     </>
   );
 }

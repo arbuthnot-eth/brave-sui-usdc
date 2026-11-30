@@ -65,6 +65,14 @@ describe('MCP JSON-RPC 2.0', () => {
     })).json() as { result: { structuredContent: { preview: { autoSign: boolean; gasless: boolean } } } };
     expect(draft.result.structuredContent.preview.autoSign).toBe(false);
     expect(draft.result.structuredContent.preview.gasless).toBe(true);
+
+    const inference = await (await rpc('tools/call', {
+      name: 'x402_resource_quote',
+      arguments: { mode: 'inference', target: 'local-gemma', model: 'gemma-3-12b-it', engine: 'ollama', from: '0x1' },
+    })).json() as { result: { structuredContent: { ok: boolean; autoSign: boolean; quote: { billable: boolean } } } };
+    expect(inference.result.structuredContent.ok).toBe(true);
+    expect(inference.result.structuredContent.autoSign).toBe(false);
+    expect(inference.result.structuredContent.quote.billable).toBe(true);
   });
 
   it('rejects agent_state without a bearer token and returns state when authorized', async () => {

@@ -38,6 +38,10 @@
  *   GET  /api/v1/models
  *   GET  /api/v1/byo-key      — official client-direct BYO-key policy (keys never stored)
  *   POST /api/v1/chat/completions — 402 / X-PAYMENT to the host payout address
+ *   POST /api/inference/quote     — Google Strawman pay-per-inference quote (Gemma / BYO Gemini)
+ *   POST /api/rentals/quote       — local compute slot quote (15m / 1h / 4h)
+ *   POST /api/rentals/lease       — x402-settled lease + verifiable receipt
+ *   GET  /api/rentals             — list receipts by id or owner
  *   POST /api/ambassadors/register
  *   GET  /api/ambassadors
  *   POST /api/bounties/create
@@ -87,6 +91,7 @@ import { handleX402 } from './x402';
 import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
 import { handleMcp } from './mcp';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
+import { handleInferenceQuote, handleRentalLease, handleRentalList, handleRentalQuote } from './rentals';
 import { handleAmbassadorRoutes } from './ambassadors';
 import { handleMvrResolve, MvrHttpError, parseMvrNetwork } from './mvr';
 import { handleTxInspect, TxInspectHttpError } from './tx-inspect';
@@ -193,6 +198,7 @@ export default {
         payLinks: true,
         walletFirewall: true,
         waapOfficialSdk: true,
+        googleStrawman: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -544,6 +550,22 @@ export default {
 
     if (url.pathname === '/api/v1/chat/completions') {
       return handleChatCompletions(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/inference/quote') {
+      return handleInferenceQuote(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/rentals/quote') {
+      return handleRentalQuote(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/rentals/lease') {
+      return handleRentalLease(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/rentals') {
+      return handleRentalList(request, env, corsHeaders(origin, env, 'GET, OPTIONS'));
     }
 
     const ambassadorResponse = await handleAmbassadorRoutes(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
