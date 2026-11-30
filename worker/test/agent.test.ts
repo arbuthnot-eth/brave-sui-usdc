@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPEND_MEMORY, READ_MEMORY, READ_VAULT, generateStrawmanKeypair } from '../../src/shared/strawman';
 import worker, { isAllowedApiOrigin } from '../src/index';
-import { hashMemoryText, registerAgent, resetAgentStore, revokeAgent, runAgentTask } from '../src/agent';
+import {
+  AGENT_ENC_PREFIX,
+  agentKvKey,
+  agentStoreMode,
+  createMemoryKv,
+  decryptAgentRecord,
+  hashMemoryText,
+  kvExpirationOptions,
+  registerAgent,
+  resetAgentStore,
+  revokeAgent,
+  runAgentTask,
+} from '../src/agent';
 import { proxyPublish } from '../src/walrus-proxy';
 
 const env = {} as Env;
@@ -25,39 +37,39 @@ afterEach(() => {
 });
 
 describe('agent runner policy', () => {
-  it('registers a strawman key, runs an in-scope append, and wipes the key on revoke', () => {
+  it('registers a strawman key, runs an in-scope append, and wipes the key on revoke', async () => {
     const input = agentInput();
-    registerAgent(input);
-    const ran = runAgentTask({ agentCapId: input.agentCapId as string, task: 'append_note', note: 'hello from the vault' });
+    await registerAgent(input);
+    const ran = await runAgentTask({ agentCapId: input.agentCapId as string, task: 'append_note', note: 'hello from the vault' });
     expect(ran.memoryEntry.text).toBe('hello from the vault');
     expect(ran.memoryEntry.contentHash).toBe(hashMemoryText('hello from the vault'));
-    expect(revokeAgent(input.agentCapId as string).deleted).toBe(true);
-    expect(() => runAgentTask({ agentCapId: input.agentCapId as string, task: 'append_note', note: 'x' }))
-      .toThrow(/Unknown strawman/);
+    expect((await revokeAgent(input.agentCapId as string)).deleted).toBe(true);
+    await expect(runAgentTask({ agentCapId: input.agentCapId as string, task: 'append_note', note: 'x' }))
+      .rejects.toThrow(/Unknown strawman/);
   });
 
-  it('refuses revoked, expired, and out-of-scope tasks', () => {
+  it('refuses revoked, expired, and out-of-scope tasks', async () => {
     const input = agentInput({ scopes: READ_MEMORY, agentCapId: '0xcap2' });
-    registerAgent(input);
-    expect(() => runAgentTask({ agentCapId: '0xcap2', task: 'append_note', note: 'nope' }))
-      .toThrow(/not allowed/);
+    await registerAgent(input);
+    await expect(runAgentTask({ agentCapId: '0xcap2', task: 'append_note', note: 'nope' }))
+      .rejects.toThrow(/not allowed/);
 
     const expired = agentInput({ agentCapId: '0xcap3', expiresMs: Date.now() - 5 });
-    registerAgent(expired);
-    expect(() => runAgentTask({ agentCapId: '0xcap3', task: 'append_note', note: 'late' }))
-      .toThrow(/expired/);
+    await registerAgent(expired);
+    await expect(runAgentTask({ agentCapId: '0xcap3', task: 'append_note', note: 'late' }))
+      .rejects.toThrow(/expired/);
 
     const vaultOnly = agentInput({ agentCapId: '0xcap4', scopes: APPEND_MEMORY | READ_MEMORY });
-    registerAgent(vaultOnly);
-    expect(() => runAgentTask({
+    await registerAgent(vaultOnly);
+    await expect(runAgentTask({
       agentCapId: '0xcap4',
       task: 'summarize',
       vaultRecordText: 'secret file',
       sourceDomain: 'vault',
-    })).toThrow(/cannot read vault/);
+    })).rejects.toThrow(/cannot read vault/);
 
     // summarizing memory is allowed with READ_MEMORY + APPEND_MEMORY
-    const ok = runAgentTask({
+    const ok = await runAgentTask({
       agentCapId: '0xcap4',
       task: 'summarize',
       vaultRecordText: 'agent notes',
@@ -86,7 +98,7 @@ describe('worker HTTP endpoints', () => {
   it('answers GET and HEAD for /health and /waap-bridge', async () => {
     const health = await worker.fetch(new Request('http://localhost:8787/health'));
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ ok: true, service: 'sui-usdc-worker' });
+    expect(await health.json()).toEqual({ ok: true, service: 'sui-usdc-worker', agentStore: 'memory' });
 
     const healthHead = await worker.fetch(new Request('http://localhost:8787/health', { method: 'HEAD' }));
     expect(healthHead.status).toBe(200);
@@ -173,6 +185,71 @@ describe('worker HTTP endpoints', () => {
       body: '{}',
     }), env, {} as ExecutionContext);
     expect(res.status).toBe(403);
+  });
+});
+
+
+describe('agent KV store', () => {
+  it('persists to KV with expiration tied to expiresMs, and reports kv mode', async () => {
+    const kv = createMemoryKv();
+    const env = { AGENT_STORE: kv } as unknown as Env;
+    expect(agentStoreMode(env)).toBe('kv');
+    expect(agentStoreMode({} as Env)).toBe('memory');
+
+    const input = agentInput({ agentCapId: '0xkv1' });
+    await registerAgent(input, env);
+    const key = agentKvKey('0xkv1');
+    const row = kv.inspect(key);
+    expect(row).toBeTruthy();
+    expect(row!.value).toContain(input.agentAddress);
+    expect(row!.value).not.toMatch(/^v1:/);
+    expect(row!.expiration).toBe(kvExpirationOptions(input.expiresMs as number).expiration);
+    const health = await worker.fetch(new Request('http://localhost:8787/health'), env);
+    expect(await health.json()).toEqual({ ok: true, service: 'sui-usdc-worker', agentStore: 'kv' });
+
+    const ran = await runAgentTask({ agentCapId: '0xkv1', task: 'append_note', note: 'stored in kv' }, env);
+    expect(ran.result).toBe('stored in kv');
+  });
+
+  it('encrypts at rest when AGENT_STORE_KEY is set, auto-expires, and deletes on revoke', async () => {
+    const kv = createMemoryKv();
+    const env = { AGENT_STORE: kv, AGENT_STORE_KEY: 'unit-test-agent-store-key' } as unknown as Env;
+    const input = agentInput({ agentCapId: '0xkv-enc' });
+    await registerAgent(input, env);
+
+    const key = agentKvKey('0xkv-enc');
+    const row = kv.inspect(key)!;
+    expect(row.value.startsWith(AGENT_ENC_PREFIX)).toBe(true);
+    expect(row.value).not.toContain(input.secretKey);
+    const plain = await decryptAgentRecord(row.value, env.AGENT_STORE_KEY);
+    expect(JSON.parse(plain).agentAddress).toBe(input.agentAddress);
+
+    const ran = await runAgentTask({ agentCapId: '0xkv-enc', task: 'append_note', note: 'decrypted' }, env);
+    expect(ran.result).toBe('decrypted');
+
+    kv.forceExpire(key);
+    await expect(runAgentTask({ agentCapId: '0xkv-enc', task: 'append_note', note: 'late' }, env))
+      .rejects.toThrow(/Unknown strawman/);
+
+    const again = agentInput({ agentCapId: '0xkv-del' });
+    await registerAgent(again, env);
+    expect((await revokeAgent('0xkv-del', env)).deleted).toBe(true);
+    expect(kv.inspect(agentKvKey('0xkv-del'))).toBeUndefined();
+    await expect(runAgentTask({ agentCapId: '0xkv-del', task: 'append_note', note: 'nope' }, env))
+      .rejects.toThrow(/Unknown strawman/);
+    expect((await revokeAgent('0xkv-del', env)).deleted).toBe(false);
+  });
+
+  it('still rejects out-of-scope tasks when the record lives in KV', async () => {
+    const kv = createMemoryKv();
+    const env = { AGENT_STORE: kv } as unknown as Env;
+    await registerAgent(agentInput({ agentCapId: '0xkv-scope', scopes: APPEND_MEMORY | READ_MEMORY }), env);
+    await expect(runAgentTask({
+      agentCapId: '0xkv-scope',
+      task: 'summarize',
+      vaultRecordText: 'secret file',
+      sourceDomain: 'vault',
+    }, env)).rejects.toThrow(/cannot read vault/);
   });
 });
 

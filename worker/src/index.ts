@@ -13,7 +13,7 @@
  */
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
-import { publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
+import { agentStoreMode, publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
 import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
@@ -94,7 +94,7 @@ export default {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/health' || url.pathname === '/api/health')) {
-      const body = JSON.stringify({ ok: true, service: 'sui-usdc-worker' });
+      const body = JSON.stringify({ ok: true, service: 'sui-usdc-worker', agentStore: agentStoreMode(env) });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
     }
@@ -166,7 +166,7 @@ export default {
           label?: string;
           owner?: string;
         };
-        const result = registerAgent({
+        const result = await registerAgent({
           secretKey: body.secretKey ?? '',
           agentCapId: body.agentCapId ?? '',
           vaultId: body.vaultId ?? '',
@@ -175,7 +175,7 @@ export default {
           expiresMs: Number(body.expiresMs ?? 0),
           label: body.label,
           owner: body.owner,
-        });
+        }, env);
         return json(result, 200, origin, env);
       } catch (error) {
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400, origin, env);
@@ -185,11 +185,11 @@ export default {
     const agentMatch = url.pathname.match(/^\/api\/agent\/([^/]+)$/);
     if (request.method === 'DELETE' && agentMatch && agentMatch[1] !== 'register' && agentMatch[1] !== 'run') {
       if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);
-      return json(revokeAgent(decodeURIComponent(agentMatch[1])), 200, origin, env);
+      return json(await revokeAgent(decodeURIComponent(agentMatch[1]), env), 200, origin, env);
     }
 
     if (request.method === 'GET' && agentMatch && agentMatch[1] !== 'register' && agentMatch[1] !== 'run') {
-      const view = publicAgentView(decodeURIComponent(agentMatch[1]));
+      const view = await publicAgentView(decodeURIComponent(agentMatch[1]), env);
       if (!view) return json({ ok: false, error: 'Unknown strawman agent.' }, 404, origin, env);
       return json({ ok: true, agent: view }, 200, origin, env);
     }
@@ -207,13 +207,13 @@ export default {
         if (!body.agentCapId || !body.task) {
           return json({ ok: false, error: 'agentCapId and task are required.' }, 400, origin, env);
         }
-        const result = runAgentTask({
+        const result = await runAgentTask({
           agentCapId: body.agentCapId,
           task: body.task,
           note: body.note,
           vaultRecordText: body.vaultRecordText,
           sourceDomain: body.sourceDomain,
-        });
+        }, env);
         return json({
           ok: true,
           result: result.result,

@@ -5,7 +5,7 @@ Serves two things the Brave MV3 extension cannot do on a `chrome-extension://` o
 1. **HTTPS auth bridge** (`GET /`, `GET /auth-bridge`, and `GET /waap-bridge`) — a real `https://` page for Sui native passkeys (`rpId = location.hostname`), Wallet Standard / Brave Wallet connect, and optional WaaP social login. The private key never leaves the authenticator or wallet. `/waap-bridge` stays for backward compatibility.
 2. **Sponsored-transaction gas station** (`POST /api/sponsor`) — a locked-down fallback when protocol-level gasless USDC is unavailable (testnet, congestion) or for Ika DKG gas.
 3. **Walrus proxy** (`PUT /api/walrus/publish`, `GET /api/walrus/blobs/:id`) — CORS-clean upload/download for the extension (testnet public publisher, or `WALRUS_PUBLISHER_URL` on mainnet).
-4. **Strawman agent runner** (`POST /api/agent/register`, `POST /api/agent/run`, `DELETE /api/agent/:id`) — holds only the disposable agent key, enforces scope/expiry/revocation, and never stores a WaaP or Ika root key.
+4. **Strawman agent runner** (`POST /api/agent/register`, `POST /api/agent/run`, `DELETE /api/agent/:id`) — holds only the disposable agent key in the `AGENT_STORE` KV namespace (`sui-usdc-agent-store`), enforces scope/expiry/revocation (KV `expiration` follows `expiresMs`; revoke deletes immediately), and never stores a WaaP, passkey, or Ika root key. Optional at-rest AES-GCM with the `AGENT_STORE_KEY` secret. Falls back to an in-memory Map when the binding is absent (unit tests / local).
 
 Style follows `arbuthnot-eth/passki`: TypeScript, `wrangler.jsonc`, `nodejs_compat`, observability.
 

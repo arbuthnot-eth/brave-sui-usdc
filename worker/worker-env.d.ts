@@ -1,5 +1,7 @@
 interface Env {
   ASSETS?: Fetcher;
+  AGENT_STORE?: KVNamespace;
+  AGENT_STORE_KEY?: string;
   SPONSOR_PRIVATE_KEY?: string;
   SPONSOR_GAS_BUDGET_CAP_MIST?: string;
   SPONSOR_ENABLE_DKG?: string;

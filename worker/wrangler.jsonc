@@ -8,6 +8,7 @@
  *
  * Secrets (never commit):
  *   npx wrangler secret put SPONSOR_PRIVATE_KEY --config worker/wrangler.jsonc
+ *   npx wrangler secret put AGENT_STORE_KEY --config worker/wrangler.jsonc   # optional AES-GCM at rest
  */
 {
   "name": "sui-usdc-worker",
@@ -24,5 +25,12 @@
     "enabled": true,
     "traces": { "enabled": true }
   },
-  "placement": { "mode": "smart" }
+  "placement": { "mode": "smart" },
+  "kv_namespaces": [
+    {
+      "binding": "AGENT_STORE",
+      "id": "c659a2c0949f4eef9388a5a390de68f9"
+    }
+  ]
 }
+
