@@ -20,3 +20,9 @@ worker/src/bridge-bundle.generated.ts
 
 # Sui Move build artifacts
 move/**/build/
+
+# Native C++/Rust build outputs (never use a persistent folder named build/,
+# target/, dist/, out/, or coverage/ — the box may wipe those on refresh).
+.tmp-native-build/
+native/**/target/
+native/**/*.a
