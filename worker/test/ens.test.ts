@@ -55,9 +55,12 @@ describe('ENS gateway SSRF guard', () => {
 });
 
 describe('ENS reverse address parsing', () => {
-  it('uses coin type 60 for EVM and 784 for Sui', () => {
+  it('uses coin type 60 for EVM, 784 for Sui, and 501 for Solana', () => {
     expect(parseReverseAddress(EVM).coinType).toBe(ENS_COIN_TYPE.eth);
     expect(parseReverseAddress(SUI).coinType).toBe(ENS_COIN_TYPE.sui);
+    expect(parseReverseAddress(SOL).coinType).toBe(ENS_COIN_TYPE.sol);
+    expect(parseReverseAddress(SOL, 501).reverseName.endsWith('.1f5.reverse')).toBe(true);
+    expect(parseReverseAddress(SUI, 784).reverseName.endsWith('.310.reverse')).toBe(true);
     expect(() => parseReverseAddress('alice.eth')).toThrow(/EVM/);
   });
 });
@@ -130,11 +133,17 @@ describe('Worker ENS resolve + CCIP-Read', () => {
     expect(invalidBody.ok).toBe(false);
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (isRpc(String(input))) return jsonRpc(encodeReverseSuccess());
+      if (isRpc(String(input))) {
+        const body = JSON.parse(String(init?.body)) as { params: Array<{ data: string }> };
+        const data = body.params[0].data;
+        if (data.startsWith(SELECTORS.reverse)) return jsonRpc(encodeReverseSuccess());
+        if (data.startsWith(SELECTORS.resolve)) return jsonRpc(encodeResolveSuccess());
+      }
       throw new Error(`unexpected fetch ${input}`);
     }));
     const reversed = await handleEnsReverse(EVM);
-    expect(reversed).toEqual({ ok: true, address: EVM, name: 'alice.eth', coinType: 60 });
+    expect(reversed).toMatchObject({ ok: true, address: EVM, name: 'alice.eth', coinType: 60, verified: true, source: 'ens' });
+    expect(reversed.reverseName).toMatch(/\.addr\.reverse$/);
 
     const route = await worker.fetch(new Request('https://sui-usdc-worker.test/api/ens/reverse?address=' + EVM), {} as Env);
     expect(route.status).toBe(200);
@@ -167,6 +176,57 @@ describe('ENS tx-params', () => {
   });
 });
 
+
+describe('ENSIP-19 reverse forward-verification', () => {
+  it('accepts a Sui 784 reverse record whose forward addr matches, and rejects a spoof', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!isRpc(String(input))) throw new Error(`unexpected fetch ${input}`);
+      const body = JSON.parse(String(init?.body)) as { params: Array<{ data: string }> };
+      const data = body.params[0].data;
+      if (data.startsWith(SELECTORS.reverse)) return jsonRpc(encodeReverseSuccess());
+      if (data.startsWith(SELECTORS.resolve)) return jsonRpc(encodeResolveSuccess());
+      throw new Error(data.slice(0, 10));
+    }));
+    const ok = await handleEnsReverse(SUI, undefined, fetch, 784);
+    expect(ok).toMatchObject({ ok: true, name: 'alice.eth', coinType: 784, verified: true, source: 'ens' });
+    expect(ok.reverseName).toBe(SUI.slice(2) + '.310.reverse');
+  });
+
+  it('rejects a spoofed reverse whose forward coin address does not match', async () => {
+    const spoof = encodeResolveSuccessAt({ evm: '0x' + '22'.repeat(20), sui: '0x' + 'ee'.repeat(32), sol: SOL });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!isRpc(String(input))) throw new Error(`unexpected fetch ${input}`);
+      const body = JSON.parse(String(init?.body)) as { params: Array<{ data: string }> };
+      const data = body.params[0].data;
+      if (data.startsWith(SELECTORS.reverse)) return jsonRpc(encodeReverseSuccess());
+      if (data.startsWith(SELECTORS.resolve)) return jsonRpc(spoof);
+      throw new Error(data.slice(0, 10));
+    }));
+    await expect(handleEnsReverse(EVM)).rejects.toThrow(/forward-resolve/);
+    await expect(handleEnsReverse(SUI, undefined, fetch, 784)).rejects.toThrow(/forward-resolve/);
+  });
+
+  it('reverse-resolves a Solana pubkey over the Worker route when the forward record matches', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!isRpc(String(input))) throw new Error(`unexpected fetch ${input}`);
+      const body = JSON.parse(String(init?.body)) as { params: Array<{ data: string }> };
+      const data = body.params[0].data;
+      if (data.startsWith(SELECTORS.reverse)) return jsonRpc(encodeReverseSuccess());
+      if (data.startsWith(SELECTORS.resolve)) return jsonRpc(encodeResolveSuccess());
+      throw new Error(data.slice(0, 10));
+    }));
+    const route = await worker.fetch(new Request(
+      `https://sui-usdc-worker.test/api/ens/reverse?address=${SOL}&coinType=501`,
+    ), {} as Env);
+    expect(route.status).toBe(200);
+    const body = await route.json() as { name: string; coinType: number; verified: boolean; reverseName: string };
+    expect(body.name).toBe('alice.eth');
+    expect(body.coinType).toBe(501);
+    expect(body.verified).toBe(true);
+    expect(body.reverseName.endsWith('.1f5.reverse')).toBe(true);
+  });
+});
+
 function isRpc(url: string): boolean {
   return url.includes('publicnode') || url.includes('drpc.org') || url.includes('1rpc.io') || url.includes('ethereum');
 }
@@ -187,17 +247,21 @@ function encodeBytesReturn(data: Uint8Array): Uint8Array {
   return concatBytes(encodeUint256(32), encodeDynamicBytes(data));
 }
 
-function encodeResolveSuccess(): string {
+function encodeResolveSuccessAt(addrs: { evm?: string; sui?: string; sol?: string } = {}): string {
   const items = [
-    encodeBytesReturn(encodeSuiCoinAddress(SUI)),
-    encodeBytesReturn(encodeEvmCoinAddress(EVM)),
+    encodeBytesReturn(encodeSuiCoinAddress(addrs.sui ?? SUI)),
+    encodeBytesReturn(encodeEvmCoinAddress(addrs.evm ?? EVM)),
     encodeBytesReturn(encodeBtcCoinAddress(BTC)),
-    encodeBytesReturn(encodeSolCoinAddress(SOL)),
+    encodeBytesReturn(encodeSolCoinAddress(addrs.sol ?? SOL)),
     encodeBytesReturn(new TextEncoder().encode('https://example.com/alice.png')),
     encodeBytesReturn(new TextEncoder().encode('Alice on Sui')),
     concatBytes(encodeUint256(BigInt(EVM))),
   ];
   return bytesToHex(encodeResolveReturn(encodeBytesArray(items), RESOLVER));
+}
+
+function encodeResolveSuccess(): string {
+  return encodeResolveSuccessAt();
 }
 
 function encodeReverseSuccess(): string {

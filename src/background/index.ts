@@ -257,6 +257,78 @@ async function localSession(): Promise<WalletSession> {
   return session;
 }
 
+
+async function handleTankRequest(request: ExtRequest): Promise<unknown> {
+  const base = await runtimeBridgeUrl();
+  if (!base) throw new Error('Set the HTTPS Worker URL to manage the Gas & IKA Tank.');
+  const stored = await loadStoredSession();
+  const owner = stored.account?.address;
+  if (!owner) throw new Error('Sign in with a Sui alias first.');
+  const root = base.replace(/\/+$/, '');
+  if (request.type === 'GET_GAS_TANK') {
+    const res = await fetch(`${root}/api/tank/${encodeURIComponent(owner)}`);
+    const body = await res.json() as { ok?: boolean; tank?: unknown; error?: string };
+    if (!res.ok) {
+      if (res.status === 404) return { tank: null };
+      throw new Error(body.error ?? 'Could not load the Gas & IKA Tank.');
+    }
+    return body;
+  }
+  if (request.type === 'CONFIGURE_GAS_TANK') {
+    const res = await fetch(`${root}/api/tank/configure`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerSuiAddress: owner,
+        monthlyBudgetUsdcUnits: request.monthlyBudgetUsdcUnits,
+        suiBps: request.suiBps,
+        ikaBps: request.ikaBps,
+        presignTarget: request.presignTarget,
+      }),
+    });
+    const body = await res.json() as { ok?: boolean; tank?: unknown; error?: string };
+    if (!res.ok) throw new Error(body.error ?? 'Could not configure the Gas & IKA Tank.');
+    return body;
+  }
+  if (request.type === 'TANK_TOPUP_QUOTE') {
+    const res = await fetch(`${root}/api/tank/topup-quote`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerSuiAddress: owner, usdcUnits: request.usdcUnits }),
+    });
+    const body = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok) throw new Error(body.error ?? 'Could not quote a tank top-up.');
+    return body;
+  }
+  if (request.type === 'APPLY_TANK_TOPUP') {
+    const res = await fetch(`${root}/api/tank/apply-topup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerSuiAddress: owner, usdcUnits: request.usdcUnits }),
+    });
+    const body = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok) throw new Error(body.error ?? 'Could not record the tank top-up.');
+    return body;
+  }
+  if (request.type === 'LINK_TANK_ALIAS') {
+    const res = await fetch(`${root}/api/tank/link-alias`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerSuiAddress: owner,
+        kind: request.kind,
+        id: request.id,
+        label: request.label,
+        spendCapUsdcUnits: request.spendCapUsdcUnits,
+      }),
+    });
+    const body = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok) throw new Error(body.error ?? 'Could not link the alias to the tank.');
+    return body;
+  }
+  throw new Error('Unknown tank request.');
+}
+
 async function handleBridgeHello(port: chrome.runtime.Port, message: {
   state?: string;
   accounts?: { address: string; label?: string }[];
@@ -264,6 +336,7 @@ async function handleBridgeHello(port: chrome.runtime.Port, message: {
   passkeyPublicKeyB64?: string;
   passkeyCredentialIdB64?: string;
   walletName?: string;
+  solanaAddress?: string;
 }): Promise<void> {
   const extras = await extraOrigins();
   const origin = port.sender?.origin ?? port.sender?.url;
@@ -276,7 +349,9 @@ async function handleBridgeHello(port: chrome.runtime.Port, message: {
   const accounts = message.accounts ?? [];
   const primary = accounts[0];
   if (!primary?.address) throw new Error('The auth bridge did not return a Sui account.');
+  const current = await loadStoredSession();
   const authMethod = normalizeAuthMethod(message.authMethod, 'waap') ?? 'waap';
+  const solanaAddress = message.solanaAddress ?? current.solanaAddress ?? current.account?.solanaAddress;
   const account = publicAuthRecord({
     authMethod,
     address: primary.address,
@@ -285,14 +360,43 @@ async function handleBridgeHello(port: chrome.runtime.Port, message: {
     passkeyPublicKeyB64: message.passkeyPublicKeyB64,
     passkeyCredentialIdB64: message.passkeyCredentialIdB64,
     walletName: message.walletName,
+    solanaAddress,
   });
   await saveStoredSession({
     account,
     authMethod,
+    solanaAddress,
     connectedAt: Date.now(),
   });
   bridgePort = port;
   helloWaiter?.resolve(accounts);
+}
+
+async function handleBridgeSolana(port: chrome.runtime.Port, message: {
+  state?: string;
+  solanaAddress?: string;
+  walletName?: string;
+}): Promise<void> {
+  const extras = await extraOrigins();
+  const origin = port.sender?.origin ?? port.sender?.url;
+  if (!origin || !isAllowedBridgeOrigin(origin, extras)) {
+    throw new Error('This site is not allowed to talk to Sui USDC.');
+  }
+  const stored = (await chrome.storage.local.get(BRIDGE_STATE_KEY))[BRIDGE_STATE_KEY] as StoredBridgeState | undefined;
+  assertFreshBridgeState(message.state ?? '', stored);
+  await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: consumeBridgeState(stored!) });
+  const solanaAddress = message.solanaAddress?.trim();
+  if (!solanaAddress) throw new Error('The auth bridge did not return a Solana address.');
+  const current = await loadStoredSession();
+  const account = current.account
+    ? { ...current.account, solanaAddress, walletName: current.account.walletName ?? message.walletName }
+    : undefined;
+  await saveStoredSession({
+    account,
+    solanaAddress,
+  });
+  bridgePort = port;
+  helloWaiter?.resolve([{ address: solanaAddress }]);
 }
 
 chrome.runtime.onConnectExternal.addListener((port) => {
@@ -315,6 +419,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     passkeyPublicKeyB64?: string;
     passkeyCredentialIdB64?: string;
     walletName?: string;
+    solanaAddress?: string;
     requestId?: string;
     ok?: boolean;
     data?: unknown;
@@ -324,6 +429,10 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       try {
         if (message.type === 'WAAP_BRIDGE_HELLO' || message.type === 'AUTH_BRIDGE_HELLO') {
           await handleBridgeHello(port, message);
+          return;
+        }
+        if (message.type === 'AUTH_BRIDGE_SOLANA') {
+          await handleBridgeSolana(port, message);
           return;
         }
         if ((message.type === 'WAAP_BRIDGE_RESULT' || message.type === 'AUTH_BRIDGE_RESULT') && message.requestId) {
@@ -430,6 +539,7 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
     }
     case 'CONNECT_PASSKEY':
     case 'CONNECT_BRAVE_WALLET':
+    case 'CONNECT_BRAVE_SOLANA':
     case 'CONNECT_WAAP': {
       if (await runtimeBridgeUrl()) {
         await closeOffscreen();
@@ -437,7 +547,9 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
           ? (request.action === 'create' ? 'passkey-create' : request.action === 'signin' ? 'passkey-signin' : 'passkey')
           : request.type === 'CONNECT_BRAVE_WALLET'
             ? 'wallet'
-            : 'waap';
+            : request.type === 'CONNECT_BRAVE_SOLANA'
+              ? 'solana'
+              : 'waap';
         await openBridgeTab(action);
         await waitForHello();
         return localSession();
@@ -464,6 +576,12 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       if (!res.ok) throw new Error(res.error);
       return res.data;
     }
+    case 'GET_GAS_TANK':
+    case 'CONFIGURE_GAS_TANK':
+    case 'TANK_TOPUP_QUOTE':
+    case 'APPLY_TANK_TOPUP':
+    case 'LINK_TANK_ALIAS':
+      return handleTankRequest(request);
     case 'RESOLVE_SUINS':
     case 'RESOLVE_RECIPIENT':
     case 'RESOLVE_ENS':

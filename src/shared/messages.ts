@@ -18,6 +18,7 @@ export interface SessionAccount {
   walletName?: string;
   ensName?: string;
   suinsName?: string;
+  solanaAddress?: string;
 }
 
 export interface IkaStatus {
@@ -52,6 +53,7 @@ export interface WalletSession {
   ensName?: string;
   suinsName?: string;
   ensRecords?: EnsMultichainRecords;
+  solanaAddress?: string;
 }
 
 export interface SendResult {
@@ -68,6 +70,7 @@ export type ExtRequest =
   | { type: 'CONNECT_WAAP' }
   | { type: 'CONNECT_PASSKEY'; action?: 'create' | 'signin' }
   | { type: 'CONNECT_BRAVE_WALLET' }
+  | { type: 'CONNECT_BRAVE_SOLANA' }
   | { type: 'DISCONNECT' }
   | { type: 'REFRESH_BALANCE' }
   | { type: 'RESOLVE_SUINS'; name: string }
@@ -78,6 +81,11 @@ export type ExtRequest =
   | { type: 'PREPARE_ENS_SYNC' }
   | { type: 'SEND_USDC'; recipient: string; amount: string }
   | { type: 'GET_IKA_STATUS' }
+  | { type: 'GET_GAS_TANK' }
+  | { type: 'CONFIGURE_GAS_TANK'; monthlyBudgetUsdcUnits: string; suiBps?: number; ikaBps?: number; presignTarget?: number }
+  | { type: 'TANK_TOPUP_QUOTE'; usdcUnits?: string }
+  | { type: 'APPLY_TANK_TOPUP'; usdcUnits?: string }
+  | { type: 'LINK_TANK_ALIAS'; kind: 'sui' | 'ens' | 'suins' | 'agent'; id: string; label?: string; spendCapUsdcUnits?: string }
   | { type: 'PROVISION_IKA'; curve?: IkaCurveName }
   | { type: 'OPEN_ONBOARDING' }
   | { type: 'OPEN_SIDEPANEL' }

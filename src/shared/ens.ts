@@ -72,9 +72,9 @@ export function isEthEnsName(value: string): boolean {
 }
 
 /** EIP-137 namehash. */
-export function namehash(name: string): string {
+export function namehash(name: string, opts?: { allowLongLabels?: boolean }): string {
   if (name === '' || name.trim() === '') return ZERO_NODE;
-  const normalized = normalizeEnsName(name);
+  const normalized = opts?.allowLongLabels ? normalizeEnsNameLoose(name) : normalizeEnsName(name);
   let node = new Uint8Array(32);
   const labels = normalized.split('.').reverse();
   for (const label of labels) {
@@ -82,6 +82,28 @@ export function namehash(name: string): string {
     node = keccak_256(Uint8Array.of(...node, ...labelHash));
   }
   return '0x' + BufferHex(node);
+}
+
+/**
+ * Like normalizeEnsName, but allows labels up to 255 bytes so ENSIP-19
+ * reverse names whose `addressAsHex` is 64 hex characters (32-byte Sui /
+ * Solana keys) can still be hashed. The 63-character DNS cap continues to
+ * apply to ordinary Universal Username lookups.
+ */
+export function normalizeEnsNameLoose(input: string): string {
+  const name = input.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!name) throw new EnsResolutionError('Enter an ENS name.', 'invalid');
+  if (/[^a-z0-9.-]/.test(name)) {
+    throw new EnsResolutionError('ENS names with non-ASCII labels are not supported in this client yet.', 'invalid');
+  }
+  const labels = name.split('.');
+  if (labels.some((label) => !label || label.length > 255)) {
+    throw new EnsResolutionError('Each ENS label must be 1–255 characters.', 'invalid');
+  }
+  if (labels.some((label) => label.startsWith('-') || label.endsWith('-'))) {
+    throw new EnsResolutionError('ENS labels cannot start or end with a hyphen.', 'invalid');
+  }
+  return name;
 }
 
 function BufferHex(bytes: Uint8Array): string {
@@ -104,6 +126,122 @@ export function dnsEncode(name: string): Uint8Array {
 
 export function dnsEncodeHex(name: string): string {
   return '0x' + BufferHex(dnsEncode(name));
+}
+
+/** ENSIP-19: `coinTypeAsHex` is the hex form of the coin type with no 0x and no leading zeros. */
+export function coinTypeAsHex(coinType: number | bigint): string {
+  const value = BigInt(coinType);
+  if (value < 0n) throw new Error('coinType must be non-negative.');
+  return value.toString(16);
+}
+
+/** ENSIP-19: prefix-free lowercase hex of the ENSIP-9 address bytes. */
+export function addressAsHex(addressBytes: Uint8Array): string {
+  return BufferHex(addressBytes);
+}
+
+/**
+ * ENSIP-19 reverse name:
+ *   coin 60            → `<addressAsHex>.addr.reverse`
+ *   coin 0x80000000    → `<addressAsHex>.default.reverse`
+ *   every other coin   → `<addressAsHex>.<coinTypeAsHex>.reverse`
+ *
+ * Sui SLIP-44 784 = 0x310 → `<64-hex>.310.reverse`.
+ * Solana SLIP-44 501 = 0x1f5 → `<64-hex>.1f5.reverse`.
+ */
+export function ensip19ReverseName(addressBytes: Uint8Array, coinType: number): string {
+  const addr = addressAsHex(addressBytes);
+  if (coinType === 60) return `${addr}.addr.reverse`;
+  if (coinType === 0x8000_0000) return `${addr}.default.reverse`;
+  return `${addr}.${coinTypeAsHex(coinType)}.reverse`;
+}
+
+export function ensip19ReverseNode(addressBytes: Uint8Array, coinType: number): string {
+  return namehash(ensip19ReverseName(addressBytes, coinType), { allowLongLabels: true });
+}
+
+export function parseCoinType(input?: string | number | null): number | undefined {
+  if (input == null || input === '') return undefined;
+  if (typeof input === 'number') {
+    if (!Number.isInteger(input) || input < 0) throw new Error('Invalid coin type.');
+    return input;
+  }
+  const t = String(input).trim().toLowerCase();
+  if (!t) return undefined;
+  if (t === 'eth' || t === 'evm') return ENS_COIN_TYPE.eth;
+  if (t === 'sui') return ENS_COIN_TYPE.sui;
+  if (t === 'sol' || t === 'solana') return ENS_COIN_TYPE.sol;
+  if (t === 'btc' || t === 'bitcoin') return ENS_COIN_TYPE.btc;
+  if (t.startsWith('0x')) {
+    const n = Number(BigInt(t));
+    if (!Number.isInteger(n) || n < 0) throw new Error('Invalid coin type.');
+    return n;
+  }
+  if (!/^\d+$/.test(t)) throw new Error('Invalid coin type.');
+  return Number(t);
+}
+
+export function inferCoinTypeFromAddress(address: string): number {
+  const t = address.trim();
+  if (!t) throw new EnsResolutionError('Enter an address to reverse-resolve.', 'invalid');
+  if (t.includes('.')) throw new EnsResolutionError('Reverse lookup expects an EVM, Sui, or Solana address, not a name.', 'invalid');
+  const hex = t.replace(/^0x/i, '');
+  if (/^[0-9a-fA-F]{40}$/.test(hex)) return ENS_COIN_TYPE.eth;
+  if (/^[0-9a-fA-F]{64}$/.test(hex)) return ENS_COIN_TYPE.sui;
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t)) return ENS_COIN_TYPE.sol;
+  throw new EnsResolutionError('Enter a 20-byte EVM address, 32-byte Sui address, or Solana public key.', 'invalid');
+}
+
+export function evmAddressBytes(address: string): Uint8Array {
+  return encodeEvmCoinAddress(address);
+}
+
+export function suiAddressBytes(address: string): Uint8Array {
+  return encodeSuiCoinAddress(address);
+}
+
+export function addressBytesForCoin(address: string, coinType: number): Uint8Array {
+  if (coinType === ENS_COIN_TYPE.eth) return evmAddressBytes(address);
+  if (coinType === ENS_COIN_TYPE.sui) return suiAddressBytes(address);
+  if (coinType === ENS_COIN_TYPE.sol) return solanaPublicKeyBytes(address);
+  throw new EnsResolutionError(`Unsupported coin type ${coinType} for reverse resolution.`, 'invalid');
+}
+
+export function displayAddressForCoin(addressBytes: Uint8Array, coinType: number): string {
+  if (coinType === ENS_COIN_TYPE.eth) return '0x' + addressAsHex(addressBytes);
+  if (coinType === ENS_COIN_TYPE.sui) return '0x' + addressAsHex(addressBytes);
+  if (coinType === ENS_COIN_TYPE.sol) return base58Encode(addressBytes);
+  return '0x' + addressAsHex(addressBytes);
+}
+
+export function forwardAddressesMatch(
+  expected: Uint8Array,
+  resolved: Uint8Array | string | null | undefined,
+  coinType: number,
+): boolean {
+  if (resolved == null || resolved === '') return false;
+  try {
+    const actual = typeof resolved === 'string' ? addressBytesForCoin(resolved, coinType) : resolved;
+    if (expected.length !== actual.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvedAddressForCoin(result: {
+  evmAddress?: string;
+  suiAddress?: string;
+  solAddress?: string;
+  btcAddress?: string;
+}, coinType: number): string | undefined {
+  if (coinType === ENS_COIN_TYPE.eth) return result.evmAddress;
+  if (coinType === ENS_COIN_TYPE.sui) return result.suiAddress;
+  if (coinType === ENS_COIN_TYPE.sol) return result.solAddress;
+  if (coinType === ENS_COIN_TYPE.btc) return result.btcAddress;
+  return undefined;
 }
 
 export function encodeSuiCoinAddress(address: string): Uint8Array {
@@ -220,6 +358,9 @@ export interface EnsReverseResult {
   address: string;
   name: string;
   coinType?: number;
+  reverseName?: string;
+  verified?: boolean;
+  source?: 'ens' | 'suins';
 }
 
 export interface SuiAlias {
@@ -426,6 +567,18 @@ export function base58Decode(value: string): Uint8Array {
     }
   }
   return Uint8Array.from([...Array(zeros).fill(0), ...bytes.reverse()]);
+}
+
+
+/** Accept a Solana pubkey as base58 or 32-byte lowercase/0x hex. */
+export function solanaPublicKeyBytes(input: string): Uint8Array {
+  const t = input.trim();
+  if (!t) throw new Error('Enter a Solana public key.');
+  const hex = t.replace(/^0x/i, '');
+  if (/^[0-9a-fA-F]{64}$/.test(hex)) return hexToRaw(hex);
+  const bytes = base58Decode(t);
+  if (bytes.length !== 32) throw new Error('Solana public key must be 32 bytes.');
+  return bytes;
 }
 
 function base58CheckEncode(payload: Uint8Array): string {

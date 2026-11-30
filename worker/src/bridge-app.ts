@@ -19,6 +19,7 @@ import {
 import { getWallets } from '@mysten/wallet-standard';
 import type { AuthMethod } from '../../src/shared/auth';
 import { detectWalletEnvironment, type BraveWalletDetection } from '../../src/shared/brave-wallet';
+import { connectBraveSolana, deriveIkaSolanaUserShareSeed, detectBraveSolana } from '../../src/shared/brave-solana';
 import { base64ToBytes, bytesToBase64 } from '../../src/shared/encoding';
 import {
   parseCredentialId,
@@ -72,7 +73,7 @@ function showChooser(visible: boolean): void {
 }
 
 function setBusy(busy: boolean): void {
-  for (const id of ['btn-passkey-create', 'btn-passkey-signin', 'btn-wallet', 'btn-waap']) {
+  for (const id of ['btn-passkey-create', 'btn-passkey-signin', 'btn-wallet', 'btn-solana', 'btn-waap']) {
     const btn = document.getElementById(id);
     if (btn instanceof HTMLButtonElement) btn.disabled = busy;
   }
@@ -432,8 +433,52 @@ async function resumeForSigning(): Promise<void> {
     await connectWaap();
     return;
   }
+  if (method === 'brave-solana') {
+    await connectSolana();
+    return;
+  }
   showChooser(true);
   setStatus('Choose how you want to approve this request.');
+}
+
+
+/** Memory-only Ika user-share seed derived from Brave Solana. Never posted to the extension. */
+const ikaSolanaShare: { seed: Uint8Array | null; address?: string } = { seed: null };
+
+export function peekIkaSolanaUserShareSeed(): Uint8Array | null {
+  return ikaSolanaShare.seed;
+}
+
+async function connectSolana(): Promise<void> {
+  setBusy(true);
+  try {
+    const detected = detectBraveSolana(window);
+    const provider = detected.provider;
+    if (!provider) {
+      throw new Error('Brave Wallet Solana was not found. Open Brave Wallet and enable Solana, then retry.');
+    }
+    const connected = await connectBraveSolana(provider);
+    const derived = await deriveIkaSolanaUserShareSeed(provider, connected.address);
+    ikaSolanaShare.seed = derived.seed;
+    ikaSolanaShare.address = derived.address;
+    const extId = params().get('extId') ?? '';
+    const state = params().get('state') ?? '';
+    if (!port) {
+      port = chrome.runtime.connect(extId, { name: 'auth-bridge' });
+      bindPort(port);
+    }
+    port.postMessage({
+      type: 'AUTH_BRIDGE_SOLANA',
+      state,
+      solanaAddress: derived.address,
+      walletName: 'Brave Wallet',
+      authMethod: 'brave-solana',
+    });
+    setStatus(`Brave Solana connected as ${derived.address.slice(0, 8)}… — Ika seed stays in this tab only (${peekIkaSolanaUserShareSeed()?.length ?? 0} bytes).`, 'ok');
+    setBlurb('Brave Wallet Solana is paired as an Ika seed-signer. The user-share seed never leaves this tab and is never stored.');
+  } finally {
+    setBusy(false);
+  }
 }
 
 function bindChooser(): void {
@@ -445,6 +490,9 @@ function bindChooser(): void {
   });
   document.getElementById('btn-wallet')?.addEventListener('click', () => {
     void connectWallet().catch((error: unknown) => setStatus(error instanceof Error ? error.message : String(error), 'err'));
+  });
+  document.getElementById('btn-solana')?.addEventListener('click', () => {
+    void connectSolana().catch((error: unknown) => setStatus(error instanceof Error ? error.message : String(error), 'err'));
   });
   document.getElementById('btn-waap')?.addEventListener('click', () => {
     void connectWaap().catch((error: unknown) => setStatus(error instanceof Error ? error.message : String(error), 'err'));
@@ -495,6 +543,10 @@ async function main(): Promise<void> {
   }
   if (action === 'waap') {
     await connectWaap();
+    return;
+  }
+  if (action === 'solana' || action === 'brave-solana') {
+    await connectSolana();
     return;
   }
 

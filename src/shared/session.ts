@@ -16,6 +16,7 @@ export interface StoredSession {
   ensName?: string;
   suinsName?: string;
   ensRecords?: EnsMultichainRecords;
+  solanaAddress?: string;
 }
 
 export async function loadStoredSession(): Promise<StoredSession> {
@@ -65,5 +66,6 @@ export function toWalletSession(
     ensName: stored.ensName ?? stored.account?.ensName,
     suinsName: stored.suinsName ?? stored.account?.suinsName,
     ensRecords: stored.ensRecords,
+    solanaAddress: stored.solanaAddress ?? stored.account?.solanaAddress,
   };
 }

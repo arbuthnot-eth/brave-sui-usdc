@@ -11,7 +11,11 @@
  *   DELETE /api/agent/:id     — wipe that key on revoke
  *   POST /api/agent/run       — bounded task under AgentCap policy
  *   GET  /api/ens/resolve     — ENS Universal Username (ENSIP-9 / SLIP-44)
- *   GET  /api/ens/reverse     — primary ENS name for an EVM or Sui address
+ *   GET  /api/ens/reverse     — ENSIP-19 primary name for EVM, Sui (784), or Solana (501)
+ *   GET  /api/tank/:owner     — Personal Gas & IKA Tank
+ *   POST /api/tank/configure  — set monthly USDC budget and split
+ *   POST /api/tank/topup-quote
+ *   POST /api/tank/link-alias
  *   GET  /api/ens/tx-params   — nonce / gas for an ENS record-update transaction
  */
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
@@ -21,6 +25,14 @@ import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
 import { EnsHttpError, handleEnsResolve, handleEnsReverse, handleEnsTxParams } from './ens';
+import {
+  applyTankTopUp,
+  configureTank,
+  getPublicTank,
+  linkTankAlias,
+  quoteTankTopUp,
+  tankErrorStatus,
+} from './gas-tank';
 import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 
 const PAGE_HEADERS = {
@@ -129,7 +141,8 @@ export default {
     if (request.method === 'GET' && url.pathname === '/api/ens/reverse') {
       try {
         const address = url.searchParams.get('address') ?? '';
-        return json(await handleEnsReverse(address, env), 200, origin, env, 'GET, OPTIONS');
+        const coinType = url.searchParams.get('coinType');
+        return json(await handleEnsReverse(address, env, fetch, coinType), 200, origin, env, 'GET, OPTIONS');
       } catch (error) {
         const status = error instanceof EnsHttpError ? error.status : 500;
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
@@ -265,6 +278,57 @@ export default {
       } catch (error) {
         const status = error instanceof AgentPolicyError ? 403 : 400;
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env);
+      }
+    }
+
+    const tankOwnerMatch = url.pathname.match(/^\/api\/tank\/([^/]+)$/);
+    if (request.method === 'GET' && tankOwnerMatch && !['configure', 'topup-quote', 'link-alias', 'apply-topup'].includes(tankOwnerMatch[1])) {
+      try {
+        const owner = decodeURIComponent(tankOwnerMatch[1]);
+        const tank = await getPublicTank(owner, env);
+        if (!tank) return json({ ok: false, error: 'No Gas & IKA Tank is configured for this owner.' }, 404, origin, env, 'GET, OPTIONS');
+        return json({ ok: true, tank, store: env.AGENT_STORE ? 'kv' : 'memory' }, 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/tank/configure') {
+      try {
+        const body = (await request.json()) as Parameters<typeof configureTank>[0];
+        const tank = await configureTank(body, env);
+        return json({ ok: true, tank }, 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'POST, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/tank/topup-quote') {
+      try {
+        const body = (await request.json()) as Parameters<typeof quoteTankTopUp>[0];
+        return json(await quoteTankTopUp(body, env), 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'POST, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/tank/link-alias') {
+      try {
+        const body = (await request.json()) as Parameters<typeof linkTankAlias>[0];
+        const tank = await linkTankAlias(body, env);
+        return json({ ok: true, tank }, 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'POST, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/tank/apply-topup') {
+      try {
+        const body = (await request.json()) as Parameters<typeof applyTankTopUp>[0];
+        const tank = await applyTankTopUp(body, env);
+        return json({ ok: true, tank }, 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'POST, OPTIONS');
       }
     }
 

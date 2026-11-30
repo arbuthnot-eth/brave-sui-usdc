@@ -10,6 +10,7 @@ import {
   validateSponsoredTransaction,
   type SponsorMode,
 } from './allowlist';
+import { applySponsorTankDebit, assertSponsorTankQuota, TankHttpError } from './gas-tank';
 
 export interface SponsorEnv {
   SPONSOR_PRIVATE_KEY?: string;
@@ -18,6 +19,7 @@ export interface SponsorEnv {
   IKA_ALLOWED_PACKAGES?: string;
   SUI_GRPC_URL_MAINNET?: string;
   SUI_GRPC_URL_TESTNET?: string;
+  AGENT_STORE?: KVNamespace;
 }
 
 export interface SponsorRequestBody {
@@ -26,6 +28,9 @@ export interface SponsorRequestBody {
   network: 'mainnet' | 'testnet';
   mode?: SponsorMode;
   signature?: string;
+  /** Tank owner, when the sender is a linked alias or strawman agent. */
+  owner?: string;
+  agentCapId?: string;
 }
 
 export interface RateLimiter {
@@ -130,11 +135,6 @@ export async function sponsorTransaction(
   env: SponsorEnv,
   opts?: { clientIp?: string; limiter?: RateLimiter },
 ): Promise<{ signature: string; transactionBlockB64: string; digest?: string; sponsorAddress: string }> {
-  if (!env.SPONSOR_PRIVATE_KEY) {
-    throw new SponsorValidationError(
-      'Sponsor key is not configured. Set SPONSOR_PRIVATE_KEY as a Wrangler secret.',
-    );
-  }
   if (!body.transactionBlockB64) {
     throw new SponsorValidationError('transactionBlockB64 is required.');
   }
@@ -148,6 +148,22 @@ export async function sponsorTransaction(
 
   const txBytes = fromB64(body.transactionBlockB64);
   validateSponsorRequest(body, env, txBytes);
+
+  const inspectedQuota = inspectTransactionBytes(txBytes);
+  const quotaBudget = inspectedQuota.gasBudget && inspectedQuota.gasBudget > 0n ? inspectedQuota.gasBudget : budgetCap(env);
+  await assertSponsorTankQuota({
+    sender: body.sender,
+    owner: body.owner,
+    agentCapId: body.agentCapId,
+    amountMist: quotaBudget,
+    kind: 'sui-gas',
+  }, env);
+
+  if (!env.SPONSOR_PRIVATE_KEY) {
+    throw new SponsorValidationError(
+      'Sponsor key is not configured. Set SPONSOR_PRIVATE_KEY as a Wrangler secret.',
+    );
+  }
 
   const keypair = Ed25519Keypair.fromSecretKey(env.SPONSOR_PRIVATE_KEY);
   const sponsorAddress = keypair.getPublicKey().toSuiAddress();
@@ -165,6 +181,14 @@ export async function sponsorTransaction(
   if (!gas) {
     throw new SponsorValidationError('The sponsor address has no SUI coins to attach as gas.');
   }
+
+  await applySponsorTankDebit({
+    sender: body.sender,
+    owner: body.owner,
+    agentCapId: body.agentCapId,
+    amountMist: budget,
+    kind: 'sui-gas',
+  }, env);
 
   const tx = Transaction.from(txBytes);
   tx.setSender(body.sender);
@@ -185,6 +209,8 @@ export function errorStatus(error: unknown): number {
   const message = error instanceof Error ? error.message : String(error);
   if (/rate limit/i.test(message)) return 429;
   if (/not configured/i.test(message)) return 503;
+  if (error instanceof TankHttpError) return error.status;
+  if (/Tank budget exceeded|spend cap exceeded|Insufficient tank/i.test(message)) return 403;
   if (error instanceof SponsorValidationError) return 400;
   return 500;
 }

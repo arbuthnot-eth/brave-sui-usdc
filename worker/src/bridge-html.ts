@@ -52,6 +52,7 @@ export function bridgePageHtml(): string {
         <button type="button" class="btn-secondary" id="btn-passkey-signin">Sign in with existing Passkey</button>
         <p class="hint">Biometric sign-in in Brave — no seed phrase, no cookies.</p>
         <button type="button" class="btn-secondary" id="btn-wallet">Connect Brave Wallet</button>
+        <button type="button" class="btn-secondary" id="btn-solana">Connect Brave Solana</button>
         <p id="wallet-status" class="hint"></p>
         <button type="button" class="btn-secondary" id="btn-waap">Continue with WaaP</button>
       </div>

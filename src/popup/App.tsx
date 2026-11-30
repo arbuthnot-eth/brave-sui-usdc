@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { authMethodLabel, sessionAuthMethod } from '../shared/auth';
 import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../shared/config';
 import { extCall } from '../shared/client';
+import { pairBraveSolanaWithIkaDwallet } from '../shared/brave-solana';
 import { displaySuiAlias, isEnsName, type EnsMultichainRecords, type EnsRecordStatus } from '../shared/ens';
+import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
@@ -49,6 +51,10 @@ export function App({ mode }: { mode: Mode }) {
   const [ensSync, setEnsSync] = useState<EnsSyncPayload | null>(null);
   const [ensSyncBusy, setEnsSyncBusy] = useState<string | null>(null);
   const [bridgeUrl, setBridgeUrl] = useState(session?.bridgeUrl ?? getConfiguredBridgeUrl());
+  const [tank, setTank] = useState<PublicGasIkaTank | null>(null);
+  const [tankQuote, setTankQuote] = useState<TankTopUpQuote | null>(null);
+  const [tankBusy, setTankBusy] = useState<string | null>(null);
+  const [tankBudget, setTankBudget] = useState('50');
 
   const refresh = useCallback(async () => {
     const next = await extCall<WalletSession>({ type: 'GET_SESSION' });
@@ -86,6 +92,56 @@ export function App({ mode }: { mode: Mode }) {
     return () => { cancelled = true; };
   }, [session?.account?.address, session?.ika?.ethAddress]);
 
+  useEffect(() => {
+    if (!session?.account?.address) return;
+    let cancelled = false;
+    void extCall<{ tank?: PublicGasIkaTank | null }>({ type: 'GET_GAS_TANK' })
+      .then((result) => {
+        if (!cancelled) setTank(result.tank ?? null);
+      })
+      .catch(() => { /* tank is optional until configured */ });
+    return () => { cancelled = true; };
+  }, [session?.account?.address]);
+
+
+  const configureTank = async () => {
+    setError(null);
+    setTankBusy('Configuring tank…');
+    try {
+      const usdc = BigInt(Math.round(Number(tankBudget || '0') * 1_000_000));
+      if (usdc <= 0n) throw new Error('Enter a monthly USDC budget.');
+      const result = await extCall<{ tank: PublicGasIkaTank }>({
+        type: 'CONFIGURE_GAS_TANK',
+        monthlyBudgetUsdcUnits: usdc.toString(),
+        suiBps: 3000,
+        ikaBps: 7000,
+      });
+      setTank(result.tank);
+      const quote = await extCall<{ quote: TankTopUpQuote }>({ type: 'TANK_TOPUP_QUOTE', usdcUnits: usdc.toString() });
+      setTankQuote(quote.quote);
+      setNotice('Gas & IKA Tank configured. Approve the monthly USDC allowance, then record a top-up.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTankBusy(null);
+    }
+  };
+
+  const applyTankTopUp = async () => {
+    setError(null);
+    setTankBusy('Recording top-up…');
+    try {
+      const usdc = tankQuote?.usdcInUnits ?? (BigInt(Math.round(Number(tankBudget || '0') * 1_000_000)).toString());
+      const result = await extCall<{ tank: PublicGasIkaTank }>({ type: 'APPLY_TANK_TOPUP', usdcUnits: usdc });
+      setTank(result.tank);
+      setNotice('Top-up recorded. Linked aliases can spend SUI gas and IKA presigns from this tank.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTankBusy(null);
+    }
+  };
+
   const connected = Boolean(session?.account?.address);
   const aliasName = session?.account?.address
     ? displaySuiAlias({
@@ -100,7 +156,7 @@ export function App({ mode }: { mode: Mode }) {
   const gasless = network === 'mainnet';
 
   const connectWith = async (
-    type: 'CONNECT_PASSKEY' | 'CONNECT_BRAVE_WALLET' | 'CONNECT_WAAP',
+    type: 'CONNECT_PASSKEY' | 'CONNECT_BRAVE_WALLET' | 'CONNECT_BRAVE_SOLANA' | 'CONNECT_WAAP',
     pending: string,
     success: string,
   ) => {
@@ -112,7 +168,9 @@ export function App({ mode }: { mode: Mode }) {
       }
       const next = await extCall<WalletSession>({ type });
       setSession(next);
-      if (next.connected) {
+      if (type === 'CONNECT_BRAVE_SOLANA' && (next.solanaAddress || next.account?.solanaAddress)) {
+        setNotice(success);
+      } else if (next.connected) {
         setNotice(success);
       } else {
         setNotice('Complete sign-in in the HTTPS tab, then come back here.');
@@ -327,6 +385,13 @@ export function App({ mode }: { mode: Mode }) {
           <button
             className="btn btn-secondary"
             disabled={Boolean(busy)}
+            onClick={() => void connectWith('CONNECT_BRAVE_SOLANA', 'Looking for Brave Wallet Solana…', 'Brave Solana is connected as an Ika seed-signer. The user-share seed stays in the HTTPS tab only.')}
+          >
+            Connect Brave Solana
+          </button>
+          <button
+            className="btn btn-secondary"
+            disabled={Boolean(busy)}
             onClick={() => void connectWith('CONNECT_WAAP', 'Opening the HTTPS WaaP bridge…', 'Signed in with WaaP. Keys stay in the official WaaP iframe — this extension never sees a seed phrase.')}
           >
             Continue with WaaP
@@ -485,6 +550,73 @@ export function App({ mode }: { mode: Mode }) {
               />
             </div>
             {ika?.note ? <p className="muted">{ika.note}</p> : null}
+            {session?.solanaAddress || session?.account?.solanaAddress ? (
+              <p className="muted solana-pair">
+                Brave Solana {shortAddress(session.solanaAddress ?? session.account?.solanaAddress ?? '')}
+                {ika?.solAddress ? (
+                  pairBraveSolanaWithIkaDwallet(session.solanaAddress ?? session.account?.solanaAddress ?? '', ika.solAddress).paired
+                    ? ' — paired with the Ika Solana dWallet.'
+                    : ' — connect the same pubkey as the Ika Solana dWallet to pair.'
+                ) : ' — Ika seed-signer ready. Provision a Solana dWallet to pair.'}
+              </p>
+            ) : (
+              <button
+                className="btn btn-secondary btn-full"
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={() => void connectWith('CONNECT_BRAVE_SOLANA', 'Looking for Brave Wallet Solana…', 'Brave Solana is connected as an Ika seed-signer. The user-share seed stays in the HTTPS tab only.')}
+              >
+                Connect Brave Solana
+              </button>
+            )}
+          </div>
+          <div className="card tank-card">
+            <h2>Gas &amp; IKA Tank</h2>
+            <p className="muted">Monthly USDC becomes SUI gas and pre-warmed IKA presigns for every linked alias and strawman agent. You approve one revocable allowance — no seed leaves the wallet.</p>
+            {tank ? (
+              <>
+                <div className="tank-grid">
+                  <div className="tank-stat"><span>Monthly budget</span><strong>{formatUsdcFixed(BigInt(tank.monthlyBudgetUsdcUnits), 2)} USDC</strong></div>
+                  <div className="tank-stat"><span>Remaining</span><strong>{formatUsdcFixed(BigInt(tank.remainingUsdcUnits), 2)} USDC</strong></div>
+                  <div className="tank-stat"><span>Split</span><strong>{tank.ikaBps / 100}% IKA / {tank.suiBps / 100}% SUI</strong></div>
+                  <div className="tank-stat"><span>Presign pool</span><strong>{tank.presignsAvailable} / {tank.presignTarget}</strong></div>
+                  <div className="tank-stat"><span>SUI</span><strong>{(Number(tank.suiBalanceMist) / 1e9).toFixed(4)}</strong></div>
+                  <div className="tank-stat"><span>IKA</span><strong>{(Number(tank.ikaBalanceUnits) / 1e9).toFixed(2)}</strong></div>
+                </div>
+                {tank.aliases.length > 0 ? (
+                  <ul className="tank-aliases">
+                    {tank.aliases.map((alias) => (
+                      <li key={`${alias.kind}:${alias.id}`}>{alias.label || alias.id} ({alias.kind})</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">No aliases linked yet. This owner address is already authorized.</p>
+                )}
+                {tank.needsTopUp ? <p className="muted">Auto-top-up threshold reached — record a top-up when you are ready.</p> : null}
+              </>
+            ) : (
+              <p className="muted">No tank configured yet. Set a monthly USDC cap to cover gas and IKA presigns.</p>
+            )}
+            <div className="field">
+              <label>Monthly USDC budget</label>
+              <input
+                inputMode="decimal"
+                value={tankBudget}
+                onChange={(e) => setTankBudget(e.target.value)}
+                placeholder="50"
+              />
+            </div>
+            {tankQuote ? (
+              <p className="muted">Quote: {(Number(tankQuote.suiOutMist) / 1e9).toFixed(4)} SUI + {(Number(tankQuote.ikaOutUnits) / 1e9).toFixed(2)} IKA via {tankQuote.venue}.</p>
+            ) : null}
+            <button className="btn btn-primary btn-full" type="button" disabled={Boolean(tankBusy)} onClick={() => void configureTank()}>
+              {tankBusy ?? 'Configure / quote top-up'}
+            </button>
+            {tank ? (
+              <button className="btn btn-secondary btn-full" type="button" disabled={Boolean(tankBusy)} onClick={() => void applyTankTopUp()}>
+                Record top-up
+              </button>
+            ) : null}
           </div>
           <div className="card">
             <h2>Private backend</h2>

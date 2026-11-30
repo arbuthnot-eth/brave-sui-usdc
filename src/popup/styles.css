@@ -233,3 +233,10 @@ button { cursor: pointer; }
 .ens-link-field { margin-top: 10px; margin-bottom: 0; }
 
 .ens-sync { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+
+.tank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
+.tank-stat { background: var(--bg-elev); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.tank-stat span { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.tank-stat strong { font-size: 14px; font-weight: 650; }
+.tank-aliases { margin: 0 0 10px; padding-left: 18px; font-size: 12px; color: var(--muted); }
+.solana-pair { font-size: 12px; margin: 6px 0 0; }

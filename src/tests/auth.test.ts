@@ -11,17 +11,20 @@ import { detectBraveProviders, detectWalletEnvironment, summarizeSuiWallets } fr
 import { toWalletSession, type StoredSession } from '../shared/session';
 
 describe('auth-method state', () => {
-  it('accepts the three supported methods and aliases', () => {
+  it('accepts the supported methods and aliases', () => {
     expect(isAuthMethod('passkey')).toBe(true);
     expect(isAuthMethod('brave-wallet')).toBe(true);
     expect(isAuthMethod('waap')).toBe(true);
+    expect(isAuthMethod('brave-solana')).toBe(true);
     expect(isAuthMethod('seed')).toBe(false);
     expect(normalizeAuthMethod('webauthn')).toBe('passkey');
     expect(normalizeAuthMethod('wallet-standard')).toBe('brave-wallet');
+    expect(normalizeAuthMethod('solana')).toBe('brave-solana');
     expect(normalizeAuthMethod('nope', 'waap')).toBe('waap');
     expect(authMethodLabel('passkey')).toBe('Passkey');
     expect(authMethodLabel('brave-wallet')).toBe('Brave Wallet');
     expect(authMethodLabel('waap')).toBe(AUTH_METHOD_LABELS.waap);
+    expect(authMethodLabel('brave-solana')).toBe(AUTH_METHOD_LABELS['brave-solana']);
     expect(sessionAuthMethod({ authMethod: 'passkey' })).toBe('passkey');
     expect(sessionAuthMethod({})).toBe('waap');
   });

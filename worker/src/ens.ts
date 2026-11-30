@@ -3,15 +3,22 @@
  * Lightweight ABI only — no viem in this bundle.
  */
 import {
+  addressBytesForCoin,
   decodeBtcCoinAddress,
   decodeEvmCoinAddress,
   decodeSolCoinAddress,
   decodeSuiCoinAddress,
+  displayAddressForCoin,
   dnsEncode,
   ENS_COIN_TYPE,
+  ensip19ReverseName,
+  forwardAddressesMatch,
+  inferCoinTypeFromAddress,
   isEnsName,
   namehash,
   normalizeEnsName,
+  parseCoinType,
+  resolvedAddressForCoin,
   type EnsResolveResult,
   type EnsReverseResult,
 } from '../../src/shared/ens';
@@ -32,7 +39,6 @@ import {
   isOffchainLookup,
   readBytesArray,
   readDynamicBytes,
-  strip0x,
 } from '../../src/shared/ens-abi';
 
 /** Official ENS Universal Resolver proxy (docs + current mainnet). */
@@ -158,38 +164,134 @@ export async function handleEnsResolve(nameInput: string, env?: Env, fetchImpl: 
   return payload;
 }
 
-export async function handleEnsReverse(addressInput: string, env?: Env, fetchImpl: typeof fetch = fetch): Promise<EnsReverseResult> {
-  const { bytes, coinType, address } = parseReverseAddress(addressInput);
-  const cacheKey = `reverse:${coinType}:${address.toLowerCase()}`;
+export async function handleEnsReverse(
+  addressInput: string,
+  env?: Env,
+  fetchImpl: typeof fetch = fetch,
+  coinTypeInput?: string | number | null,
+): Promise<EnsReverseResult> {
+  const parsed = parseReverseAddress(addressInput, coinTypeInput);
+  const reverseName = ensip19ReverseName(parsed.bytes, parsed.coinType);
+  const cacheKey = `reverse:${parsed.coinType}:${parsed.address.toLowerCase()}`;
   const cached = await cacheGet(cacheKey, env);
   if (cached) return JSON.parse(cached) as EnsReverseResult;
 
   const resolver = ensResolverAddress(env);
+  let ensName = '';
   try {
-    const data = await ethCallWithCcip(resolver, encodeReverseCall(bytes, coinType), env, fetchImpl);
-    const decoded = decodeReverseReturn(data);
-    if (!decoded.name) throw new EnsHttpError('No primary ENS name for that address.', 404);
-    const payload: EnsReverseResult = { ok: true, address, name: decoded.name, coinType };
+    const data = await ethCallWithCcip(resolver, encodeReverseCall(parsed.bytes, parsed.coinType), env, fetchImpl);
+    ensName = decodeReverseReturn(data).name;
+  } catch (error) {
+    if (error instanceof EnsHttpError && error.status >= 500) throw error;
+    ensName = '';
+  }
+
+  if (ensName) {
+    let forward;
+    try {
+      forward = await handleEnsResolve(ensName, env, fetchImpl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new EnsHttpError(
+        `Reverse record ${ensName} failed forward verification: ${message}`,
+        error instanceof EnsHttpError ? error.status : 404,
+      );
+    }
+    const resolvedAddr = resolvedAddressForCoin(forward, parsed.coinType);
+    if (!forwardAddressesMatch(parsed.bytes, resolvedAddr, parsed.coinType)) {
+      throw new EnsHttpError(
+        'Reverse record for this address did not forward-resolve to the same address.',
+        404,
+      );
+    }
+    const payload: EnsReverseResult = {
+      ok: true,
+      address: parsed.address,
+      name: ensName,
+      coinType: parsed.coinType,
+      reverseName,
+      verified: true,
+      source: 'ens',
+    };
     await cacheSet(cacheKey, JSON.stringify(payload), env);
     return payload;
+  }
+
+  if (parsed.coinType === ENS_COIN_TYPE.sui) {
+    const suins = await reverseResolveSuins(parsed.address, env, fetchImpl);
+    if (suins) {
+      const payload: EnsReverseResult = {
+        ok: true,
+        address: parsed.address,
+        name: suins,
+        coinType: parsed.coinType,
+        reverseName,
+        verified: true,
+        source: 'suins',
+      };
+      await cacheSet(cacheKey, JSON.stringify(payload), env);
+      return payload;
+    }
+  }
+
+  throw new EnsHttpError('No primary ENS name for that address.', 404);
+}
+
+export function parseReverseAddress(
+  input: string,
+  coinTypeInput?: string | number | null,
+): { bytes: Uint8Array; coinType: number; address: string; reverseName: string } {
+  const trimmed = input.trim();
+  if (!trimmed) throw new EnsHttpError('Enter an address to reverse-resolve.', 400);
+  if (trimmed.includes('.')) {
+    throw new EnsHttpError('Reverse lookup expects an EVM, Sui, or Solana address, not a name.', 400);
+  }
+  let coinType: number;
+  try {
+    coinType = parseCoinType(coinTypeInput) ?? inferCoinTypeFromAddress(trimmed);
   } catch (error) {
-    if (error instanceof EnsHttpError) throw error;
-    throw new EnsHttpError(error instanceof Error ? error.message : 'Reverse resolution failed.', 404);
+    throw new EnsHttpError(error instanceof Error ? error.message : String(error), 400);
+  }
+  try {
+    const bytes = addressBytesForCoin(trimmed, coinType);
+    const address = displayAddressForCoin(bytes, coinType);
+    return { bytes, coinType, address, reverseName: ensip19ReverseName(bytes, coinType) };
+  } catch (error) {
+    throw new EnsHttpError(
+      error instanceof Error ? error.message : 'Enter an EVM (20-byte), Sui (32-byte), or Solana address to reverse-resolve.',
+      400,
+    );
   }
 }
 
-export function parseReverseAddress(input: string): { bytes: Uint8Array; coinType: number; address: string } {
-  const trimmed = input.trim();
-  const hex = strip0x(trimmed);
-  if (/^[0-9a-fA-F]{40}$/.test(hex)) {
-    const address = '0x' + hex.toLowerCase();
-    return { bytes: hexToBytes(hex), coinType: ENS_COIN_TYPE.eth, address };
+const SUI_GRAPHQL = {
+  mainnet: 'https://graphql.mainnet.sui.io/graphql',
+  testnet: 'https://graphql.testnet.sui.io/graphql',
+} as const;
+
+export async function reverseResolveSuins(
+  address: string,
+  _env?: Env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | undefined> {
+  const query = `query ($address: SuiAddress!) { address(address: $address) { defaultSuinsName } }`;
+  for (const url of [SUI_GRAPHQL.mainnet, SUI_GRAPHQL.testnet]) {
+    try {
+      const response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ query, variables: { address } }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) continue;
+      const body = (await response.json()) as { data?: { address?: { defaultSuinsName?: string | null } } };
+      const name = body.data?.address?.defaultSuinsName?.trim();
+      if (name) return name;
+    } catch {
+      /* optional SuiNS fallback */
+    }
   }
-  if (/^[0-9a-fA-F]{64}$/.test(hex)) {
-    const address = '0x' + hex.toLowerCase();
-    return { bytes: hexToBytes(hex), coinType: ENS_COIN_TYPE.sui, address };
-  }
-  throw new EnsHttpError('Enter an EVM (20-byte) or Sui (32-byte) address to reverse-resolve.', 400);
+  return undefined;
 }
 
 async function universalCall(
