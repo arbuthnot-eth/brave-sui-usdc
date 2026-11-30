@@ -6,7 +6,7 @@ browser's wallet code later without a rewrite.
 
 | This repo | brave-core counterpart | Role |
 | --- | --- | --- |
-| `native/ens_multichain_cpp/` | `components/brave_wallet/browser/` | C++20 ENSIP-9 / ENSIP-19 helpers (`namespace brave_wallet::ens`) |
+| `native/ens_multichain_cpp/` | `components/brave_wallet/browser/` | C++20 ENSIP-9 / ENSIP-11 / ENSIP-19 helpers (`namespace brave_wallet::ens`) |
 | `native/sui_core_ffi/` | `components/brave_wallet/rust/` | Rust `staticlib` + C ABI + C++20 RAII wrapper (`brave_wallet::sui`) |
 
 Neither library talks to the network. They only do hashing, encoding, and
@@ -27,8 +27,9 @@ Verified on this box:
 - g++ 14.2.0, clang++ 19.1.7, CMake 3.31.6
 - rustc 1.85.1, cargo 1.85.1
 
-C++ is compiled with `-std=c++20 -Wall -Wextra -Werror`. The ENS suite
-also uses `-fsanitize=address,undefined`.
+C++ is compiled with `-std=c++20 -O2 -Wall -Wextra -Werror`. The ENS suite
+and the C++ FFI integration test also use `-fsanitize=address,undefined`, and
+the ENS suite is verified clean under both `g++` and `clang++`.
 
 ## 1. C++20 ENSIP-9 / ENSIP-19 (`ens_multichain_cpp`)
 
@@ -36,10 +37,11 @@ Provides:
 
 - Ethereum Keccak-256 (`brave_wallet::KeccakHash`, padding `0x01`, not NIST SHA3)
 - EIP-137 `Namehash` and RFC-1035 `DnsEncode` with 63-byte label / 255-byte total bounds
-- ENSIP-9 `EncodeCoinAddress` / `DecodeCoinAddress` for BTC `0`, EVM `60`, Solana `501`, Sui `784`
-- `addr` / `setAddr` / `multicall` calldata (`0xf1cb7e06`, `0x8b95dd71`, `0xac9650d8`)
-- ERC-3668 `ParseOffchainLookup` (`0x556f1830`, HTTPS-only URLs)
+- ENSIP-9 / ENSIP-11 `EncodeCoinAddress` / `DecodeCoinAddress` for BTC `0`, EVM `60`, Solana `501`, Sui `784`, and L2s (`EvmChainIdToCoinType`, Base / Arbitrum / Optimism / Polygon)
+- `addr` / `setAddr` / `multicall` / `text` / `setText` calldata (`0xf1cb7e06`, `0x8b95dd71`, `0xac9650d8`, `0x59d1d43c`, `0x10f13a8c`) plus `DecodeAbiString` with 32-byte word bounds
+- ERC-3668 `ParseOffchainLookup` (`0x556f1830`, HTTPS-only, no `file://` / loopback)
 - ENSIP-19 `BuildReverseNode` (`addr.reverse`, `<64-hex>.310.reverse`, `<64-hex>.1f5.reverse`) and `VerifyForwardReverseMatch`
+- Adversarial ABI / overflow / checksum tests and a deterministic microbenchmark (`Namehash`, `DnsEncode`, `EncodeMulticallCalldata`)
 
 ```bash
 cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens_multichain_cpp -DCMAKE_BUILD_TYPE=Debug
@@ -58,6 +60,10 @@ The Rust crate (`crate-type = ["staticlib", "rlib"]`) implements:
 3. `sui_verify_nautilus_envelope` — official Nautilus
    `IntentMessage { intent, timestamp_ms, data: T }` BCS layout and
    RFC-8032 Ed25519 verification (official weather test vector included)
+4. `sui_verify_gasless_usdc_transfer_bounds` — strict BCS re-parse of a
+   gasless intent (target, coin type, addresses, minimum amount, no trailing bytes)
+5. `sui_decode_nautilus_intent_scope` — extract `intent_scope` and
+   `timestamp_ms` into caller-owned out-params (no allocation across FFI)
 
 `extern "C"` entry points never panic across the FFI boundary (they
 `catch_unwind` and return `SUI_FFI_OK` / `SUI_FFI_INVALID_SIGNATURE` /
@@ -82,3 +88,6 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+See [`docs/brave-wallet-core-architecture.md`](../docs/brave-wallet-core-architecture.md)
+for the exact drop path into `brave-core`.

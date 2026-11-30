@@ -11,6 +11,8 @@ import {
   displayAddressForCoin,
   dnsEncode,
   ENS_COIN_TYPE,
+  ENS_EVM_L2_COIN_TYPE,
+  MVR_ENS_TEXT_KEYS,
   ensip19ReverseName,
   forwardAddressesMatch,
   inferCoinTypeFromAddress,
@@ -161,6 +163,105 @@ export async function handleEnsResolve(nameInput: string, env?: Env, fetchImpl: 
     throw new EnsHttpError(`No resolver found for ${name}.`, 404);
   }
   await cacheSet(`resolve:${name}`, JSON.stringify(payload), env);
+  return payload;
+}
+
+
+export const MVR_ENS_COIN_TYPES = {
+  sui: ENS_COIN_TYPE.sui,
+  eth: ENS_COIN_TYPE.eth,
+  base: ENS_EVM_L2_COIN_TYPE.base,
+  arbitrum: ENS_EVM_L2_COIN_TYPE.arbitrum,
+  optimism: ENS_EVM_L2_COIN_TYPE.optimism,
+  polygon: ENS_EVM_L2_COIN_TYPE.polygon,
+  sol: ENS_COIN_TYPE.sol,
+  btc: ENS_COIN_TYPE.btc,
+} as const;
+
+export interface EnsContractRegistry {
+  name: string;
+  resolver?: string;
+  addresses: Record<string, string>;
+  text: Record<string, string>;
+  coinTypes: typeof MVR_ENS_COIN_TYPES;
+}
+
+/** Resolve coin types 784, 60, ENSIP-11 L2s, 501, 0, and `mvr.*` text records. */
+export async function handleEnsContractRegistry(
+  nameInput: string,
+  env?: Env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EnsContractRegistry> {
+  let name: string;
+  try {
+    name = normalizeEnsName(nameInput);
+  } catch (error) {
+    throw new EnsHttpError(error instanceof Error ? error.message : 'Invalid ENS name.', 400);
+  }
+  if (!isEnsName(name)) throw new EnsHttpError('Enter a valid ENS name.', 400);
+
+  const cacheKey = `mvr-ens:${name}`;
+  const cached = await cacheGet(cacheKey, env);
+  if (cached) return JSON.parse(cached) as EnsContractRegistry;
+
+  const node = namehash(name);
+  const dnsName = dnsEncode(name);
+  const resolver = ensResolverAddress(env);
+  const coinEntries = Object.entries(MVR_ENS_COIN_TYPES) as Array<[string, number]>;
+  const calls = [
+    ...coinEntries.map(([, coinType]) => encodeAddrCoinCall(node, coinType)),
+    ...MVR_ENS_TEXT_KEYS.map((key) => encodeTextCall(node, key)),
+  ];
+
+  let resolvedResolver: string | undefined;
+  let results: Uint8Array[] = [];
+  try {
+    const batch = await universalCall(resolver, encodeResolveCall(dnsName, hexToBytes(encodeMulticall(calls))), env, fetchImpl);
+    resolvedResolver = batch.resolver;
+    results = readBytesArray(batch.result, 0);
+  } catch {
+    for (const call of calls) {
+      try {
+        const single = await universalCall(resolver, encodeResolveCall(dnsName, hexToBytes(call)), env, fetchImpl);
+        resolvedResolver = resolvedResolver ?? single.resolver;
+        results.push(single.result);
+      } catch {
+        results.push(new Uint8Array());
+      }
+    }
+  }
+
+  const addresses: Record<string, string> = {};
+  for (let i = 0; i < coinEntries.length; i++) {
+    const coinType = coinEntries[i][1];
+    const raw = decodeInnerBytes(results[i] ?? new Uint8Array());
+    const decoded = optionalDecode(() => {
+      if (coinType === ENS_COIN_TYPE.sui) return decodeSuiCoinAddress(raw);
+      if (coinType === ENS_COIN_TYPE.sol) return decodeSolCoinAddress(raw);
+      if (coinType === ENS_COIN_TYPE.btc) return decodeBtcCoinAddress(raw);
+      return decodeEvmCoinAddress(raw);
+    });
+    if (decoded) addresses[String(coinType)] = decoded;
+  }
+
+  const text: Record<string, string> = {};
+  for (let i = 0; i < MVR_ENS_TEXT_KEYS.length; i++) {
+    const value = optionalText(decodeInnerBytes(results[coinEntries.length + i] ?? new Uint8Array()));
+    if (value) text[MVR_ENS_TEXT_KEYS[i]] = value;
+  }
+
+  if (!resolvedResolver && Object.keys(addresses).length === 0 && Object.keys(text).length === 0) {
+    throw new EnsHttpError(`No resolver found for ${name}.`, 404);
+  }
+
+  const payload: EnsContractRegistry = {
+    name,
+    resolver: resolvedResolver,
+    addresses,
+    text,
+    coinTypes: MVR_ENS_COIN_TYPES,
+  };
+  await cacheSet(cacheKey, JSON.stringify(payload), env);
   return payload;
 }
 

@@ -10,8 +10,8 @@ jobs:
     name: typescript-and-worker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -24,22 +24,33 @@ jobs:
     name: native-cpp-ens
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Install g++ and cmake
-        run: sudo apt-get update && sudo apt-get install -y g++ cmake
-      - name: Configure, build, and test ENS C++20 library with ASan/UBSan
+      - uses: actions/checkout@v5
+      - name: Install g++, clang++, and cmake
+        run: sudo apt-get update && sudo apt-get install -y g++ clang cmake
+      - name: Configure, build, and test ENS C++20 library with g++ ASan/UBSan
         run: |
-          cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens_multichain_cpp \
+          cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens_multichain_cpp_gcc \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DENS_ENABLE_SANITIZERS=ON
-          cmake --build .tmp-native-build/ens_multichain_cpp
-          .tmp-native-build/ens_multichain_cpp/ens_multichain_unittest
+            -DENS_ENABLE_SANITIZERS=ON \
+            -DCMAKE_CXX_COMPILER=g++
+          cmake --build .tmp-native-build/ens_multichain_cpp_gcc
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+            .tmp-native-build/ens_multichain_cpp_gcc/ens_multichain_unittest
+      - name: Configure, build, and test ENS C++20 library with clang++ ASan/UBSan
+        run: |
+          cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens_multichain_cpp_clang \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENS_ENABLE_SANITIZERS=ON \
+            -DCMAKE_CXX_COMPILER=clang++
+          cmake --build .tmp-native-build/ens_multichain_cpp_clang
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+            .tmp-native-build/ens_multichain_cpp_clang/ens_multichain_unittest
 
   native-rust-sui-ffi:
     name: native-rust-sui-ffi
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Install g++ for the C++ FFI integration test
         run: sudo apt-get update && sudo apt-get install -y g++

@@ -472,6 +472,63 @@ constexpr uint8_t kAddrCoinSelector[4] = {0xf1, 0xcb, 0x7e, 0x06};
 constexpr uint8_t kSetAddrSelector[4] = {0x8b, 0x95, 0xdd, 0x71};
 constexpr uint8_t kMulticallSelector[4] = {0xac, 0x96, 0x50, 0xd8};
 constexpr uint8_t kOffchainLookupSelector[4] = {0x55, 0x6f, 0x18, 0x30};
+constexpr uint8_t kTextSelector[4] = {0x59, 0xd1, 0xd4, 0x3c};
+constexpr uint8_t kSetTextSelector[4] = {0x10, 0xf1, 0x3a, 0x8c};
+
+bool StartsWithIgnoreCase(std::string_view value, std::string_view prefix) {
+  if (value.size() < prefix.size()) return false;
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    const char a =
+        static_cast<char>(std::tolower(static_cast<unsigned char>(value[i])));
+    if (a != prefix[i]) return false;
+  }
+  return true;
+}
+
+// ERC-3668 gateways must be public HTTPS. Rejects file://, http://,
+// loopback, credentials, and bare/IP hosts (SSRF hardening).
+bool IsSafeCcipReadUrl(std::string_view url) {
+  if (!StartsWithIgnoreCase(url, "https://")) return false;
+  const std::string_view rest = url.substr(8);
+  if (rest.empty() || rest.find('@') != std::string_view::npos) return false;
+  const size_t host_end = rest.find_first_of("/:?#");
+  const std::string_view host =
+      rest.substr(0, host_end == std::string_view::npos ? rest.size() : host_end);
+  if (host.empty() || host.size() > 253) return false;
+  std::string h(host);
+  for (char& c : h) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (h == "localhost" || h == "127.0.0.1" || h == "0.0.0.0" || h == "[::1]" ||
+      h == "::1" || h == "metadata.google.internal") {
+    return false;
+  }
+  if (h.ends_with(".localhost") || h.ends_with(".local") ||
+      h.ends_with(".internal") || h.ends_with(".lan") ||
+      h.ends_with(".localdomain")) {
+    return false;
+  }
+  // Reject dotted IPv4 and any IPv6 literal.
+  if (h.find(':') != std::string::npos) return false;
+  bool all_digits_or_dot = !h.empty();
+  for (char c : h) {
+    if (c == '.') {
+      continue;
+    }
+    if (c < '0' || c > '9') {
+      all_digits_or_dot = false;
+      break;
+    }
+  }
+  if (all_digits_or_dot) return false;
+  if (h.find('.') == std::string::npos) return false;
+  return true;
+}
+
+std::vector<uint8_t> EncodeDynamicString(std::string_view value) {
+  return EncodeDynamicBytes(std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t*>(value.data()), value.size()));
+}
 
 std::string CoinTypeAsHex(CoinType coin_type) {
   // ENSIP-19: hex form of the coin type with no 0x and no leading zeros.
@@ -536,24 +593,58 @@ std::optional<std::vector<uint8_t>> DnsEncode(std::string_view name) {
   return out;
 }
 
+bool IsEvmCoinType(CoinType coin_type) {
+  const uint32_t v = static_cast<uint32_t>(coin_type);
+  return v == static_cast<uint32_t>(CoinType::kEthereum) ||
+         (v & kEnsip11CoinTypeFlag) != 0u;
+}
+
+CoinType EvmChainIdToCoinType(uint32_t chain_id) {
+  if (chain_id == 1u) return CoinType::kEthereum;
+  return static_cast<CoinType>(kEnsip11CoinTypeFlag | chain_id);
+}
+
+std::optional<uint32_t> CoinTypeToEvmChainId(CoinType coin_type) {
+  const uint32_t v = static_cast<uint32_t>(coin_type);
+  if (v == static_cast<uint32_t>(CoinType::kEthereum)) return 1u;
+  if ((v & kEnsip11CoinTypeFlag) != 0u) return v & ~kEnsip11CoinTypeFlag;
+  return std::nullopt;
+}
+
 std::optional<std::vector<uint8_t>> EncodeCoinAddress(CoinType coin_type,
                                                     std::string_view address) {
+  if (IsEvmCoinType(coin_type)) return EncodeEvm(address);
   switch (coin_type) {
     case CoinType::kSui:
       return EncodeSui(address);
-    case CoinType::kEthereum:
-      return EncodeEvm(address);
     case CoinType::kSolana:
       return EncodeSol(address);
     case CoinType::kBitcoin:
       return EncodeBtc(address);
+    case CoinType::kEthereum:
+    case CoinType::kOptimism:
+    case CoinType::kPolygon:
+    case CoinType::kArbitrum:
+    case CoinType::kBase:
+      return EncodeEvm(address);
   }
   return std::nullopt;
+}
+
+std::optional<std::string> DecodeEvmCoinBytes(std::span<const uint8_t> data) {
+  std::span<const uint8_t> bytes = data;
+  if (data.size() == 32 && IsLeadingZeros(data, 12)) {
+    bytes = data.subspan(12);
+  }
+  if (bytes.size() != 20) return std::nullopt;
+  if (AllZero(bytes)) return std::nullopt;
+  return ToHex(bytes, true);
 }
 
 std::optional<std::string> DecodeCoinAddress(CoinType coin_type,
                                              std::span<const uint8_t> data) {
   if (data.empty() || AllZero(data)) return std::nullopt;
+  if (IsEvmCoinType(coin_type)) return DecodeEvmCoinBytes(data);
   switch (coin_type) {
     case CoinType::kSui: {
       std::span<const uint8_t> bytes = data;
@@ -564,15 +655,12 @@ std::optional<std::string> DecodeCoinAddress(CoinType coin_type,
       if (AllZero(bytes)) return std::nullopt;
       return ToHex(bytes, true);
     }
-    case CoinType::kEthereum: {
-      std::span<const uint8_t> bytes = data;
-      if (data.size() == 32 && IsLeadingZeros(data, 12)) {
-        bytes = data.subspan(12);
-      }
-      if (bytes.size() != 20) return std::nullopt;
-      if (AllZero(bytes)) return std::nullopt;
-      return ToHex(bytes, true);
-    }
+    case CoinType::kEthereum:
+    case CoinType::kOptimism:
+    case CoinType::kPolygon:
+    case CoinType::kArbitrum:
+    case CoinType::kBase:
+      return DecodeEvmCoinBytes(data);
     case CoinType::kSolana: {
       if (data.size() != 32) return std::nullopt;
       if (AllZero(data)) return std::nullopt;
@@ -653,6 +741,64 @@ std::optional<std::vector<uint8_t>> EncodeMulticallCalldata(
   return out;
 }
 
+std::optional<std::vector<uint8_t>> EncodeTextCalldata(const Hash256& node,
+                                                       std::string_view key) {
+  if (key.size() > 256) return std::nullopt;
+  std::vector<uint8_t> out;
+  out.insert(out.end(), kTextSelector, kTextSelector + 4);
+  out.insert(out.end(), node.begin(), node.end());
+  const auto offset = EncodeUint256(64);
+  out.insert(out.end(), offset.begin(), offset.end());
+  const auto body = EncodeDynamicString(key);
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+std::optional<std::vector<uint8_t>> EncodeSetTextCalldata(
+    const Hash256& node,
+    std::string_view key,
+    std::string_view value) {
+  if (key.size() > 256 || value.size() > 4096) return std::nullopt;
+  const auto key_body = EncodeDynamicString(key);
+  const auto value_body = EncodeDynamicString(value);
+  std::vector<uint8_t> out;
+  out.insert(out.end(), kSetTextSelector, kSetTextSelector + 4);
+  out.insert(out.end(), node.begin(), node.end());
+  const auto key_off = EncodeUint256(96);
+  out.insert(out.end(), key_off.begin(), key_off.end());
+  const auto value_off = EncodeUint256(96 + key_body.size());
+  out.insert(out.end(), value_off.begin(), value_off.end());
+  out.insert(out.end(), key_body.begin(), key_body.end());
+  out.insert(out.end(), value_body.begin(), value_body.end());
+  return out;
+}
+
+std::optional<std::string> DecodeAbiString(std::span<const uint8_t> data) {
+  if (data.size() < 32) return std::nullopt;
+  uint64_t first = 0;
+  if (!ReadU256(data, 0, &first)) return std::nullopt;
+  size_t length_word = 0;
+  if (first == 32) {
+    if (data.size() < 64) return std::nullopt;
+    length_word = 32;
+  } else if (first <= 4096) {
+    // Already-dereferenced dynamic string: [length][bytes...].
+    length_word = 0;
+  } else {
+    return std::nullopt;
+  }
+  uint64_t length = 0;
+  if (!ReadU256(data, length_word, &length)) return std::nullopt;
+  if (length > 4096) return std::nullopt;
+  const size_t start = length_word + 32;
+  if (start < length_word) return std::nullopt;  // overflow
+  if (length > data.size() || start > data.size() - static_cast<size_t>(length)) {
+    return std::nullopt;
+  }
+  return std::string(reinterpret_cast<const char*>(data.data() + start),
+                     static_cast<size_t>(length));
+}
+
 std::optional<OffchainLookup> ParseOffchainLookup(
     std::span<const uint8_t> revert_data) {
   if (revert_data.size() < 4) return std::nullopt;
@@ -694,13 +840,7 @@ std::optional<OffchainLookup> ParseOffchainLookup(
     }
     std::string url(reinterpret_cast<const char*>(body.data() + str_start),
                     static_cast<size_t>(length));
-    // HTTPS only (scheme match is case-insensitive).
-    if (url.size() < 8) return std::nullopt;
-    std::string scheme = url.substr(0, 8);
-    for (char& c : scheme) {
-      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    if (scheme != "https://") return std::nullopt;
+    if (!IsSafeCcipReadUrl(url)) return std::nullopt;
     lookup.urls.push_back(std::move(url));
   }
 

@@ -4,6 +4,8 @@
 
 #include "brave_wallet/ens_multichain.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,16 +17,23 @@ using brave_wallet::Hash256;
 using brave_wallet::KeccakHash;
 using brave_wallet::ens::BuildReverseNode;
 using brave_wallet::ens::CoinType;
+using brave_wallet::ens::CoinTypeToEvmChainId;
+using brave_wallet::ens::DecodeAbiString;
 using brave_wallet::ens::DecodeCoinAddress;
 using brave_wallet::ens::DnsEncode;
 using brave_wallet::ens::EncodeAddrCalldata;
 using brave_wallet::ens::EncodeCoinAddress;
 using brave_wallet::ens::EncodeMulticallCalldata;
 using brave_wallet::ens::EncodeSetAddrCalldata;
+using brave_wallet::ens::EncodeSetTextCalldata;
+using brave_wallet::ens::EncodeTextCalldata;
+using brave_wallet::ens::EvmChainIdToCoinType;
+using brave_wallet::ens::IsEvmCoinType;
 using brave_wallet::ens::Namehash;
 using brave_wallet::ens::NamehashAllowLongLabels;
 using brave_wallet::ens::ParseOffchainLookup;
 using brave_wallet::ens::VerifyForwardReverseMatch;
+using brave_wallet::ens::kEnsip11CoinTypeFlag;
 
 namespace {
 
@@ -305,6 +314,267 @@ void TestReverse() {
   EXPECT_FALSE(BuildReverseNode(CoinType::kEthereum, "not-an-address").has_value());
 }
 
+
+std::vector<uint8_t> EncodeU256ForTest(uint64_t value) {
+  std::vector<uint8_t> out(32, 0);
+  for (int i = 0; i < 8; ++i) {
+    out[31 - i] = static_cast<uint8_t>(value >> (8 * i));
+  }
+  return out;
+}
+
+std::vector<uint8_t> PadRight32ForTest(std::span<const uint8_t> data) {
+  const size_t padded = data.empty() ? 0 : ((data.size() + 31) / 32) * 32;
+  std::vector<uint8_t> out(padded, 0);
+  if (!data.empty()) std::copy(data.begin(), data.end(), out.begin());
+  return out;
+}
+
+// Minimal ERC-3668 OffchainLookup encoding for adversarial URL / offset tests.
+std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url) {
+  const uint8_t sel[4] = {0x55, 0x6f, 0x18, 0x30};
+  const uint8_t sender[20] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                              0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                              0x11, 0x11, 0x11, 0x11};
+  const uint8_t calldata_b[2] = {0xaa, 0xbb};
+  const uint8_t extra_b[1] = {0xcc};
+  const uint8_t callback[4] = {0xb4, 0xa8, 0x58, 0x01};
+
+  auto dyn = [](std::span<const uint8_t> d) {
+    auto body = EncodeU256ForTest(d.size());
+    auto pad = PadRight32ForTest(d);
+    body.insert(body.end(), pad.begin(), pad.end());
+    return body;
+  };
+  const auto url_bytes = dyn(std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t*>(url.data()), url.size()));
+  const auto call_bytes = dyn(std::span<const uint8_t>(calldata_b, 2));
+  const auto extra_bytes = dyn(std::span<const uint8_t>(extra_b, 1));
+
+  // urls[] is one dynamic string. Head at body offset 160 (0xa0):
+  //   count=1, offset=64, then the string body.
+  std::vector<uint8_t> urls;
+  const auto count = EncodeU256ForTest(1);
+  const auto item_rel = EncodeU256ForTest(64);
+  urls.insert(urls.end(), count.begin(), count.end());
+  urls.insert(urls.end(), item_rel.begin(), item_rel.end());
+  urls.insert(urls.end(), url_bytes.begin(), url_bytes.end());
+
+  const size_t urls_off = 160;
+  const size_t call_off = urls_off + urls.size();
+  const size_t extra_off = call_off + call_bytes.size();
+
+  std::vector<uint8_t> body;
+  // sender word
+  body.insert(body.end(), 12, 0);
+  body.insert(body.end(), sender, sender + 20);
+  const auto uoff = EncodeU256ForTest(urls_off);
+  const auto coff = EncodeU256ForTest(call_off);
+  body.insert(body.end(), uoff.begin(), uoff.end());
+  body.insert(body.end(), coff.begin(), coff.end());
+  // callback word
+  body.insert(body.end(), callback, callback + 4);
+  body.insert(body.end(), 28, 0);
+  const auto eoff = EncodeU256ForTest(extra_off);
+  body.insert(body.end(), eoff.begin(), eoff.end());
+  body.insert(body.end(), urls.begin(), urls.end());
+  body.insert(body.end(), call_bytes.begin(), call_bytes.end());
+  body.insert(body.end(), extra_bytes.begin(), extra_bytes.end());
+
+  std::vector<uint8_t> out(sel, sel + 4);
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+void TestEnsip11() {
+  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(1)), 60u);
+  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(8453)), 0x80002105u);
+  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(42161)), 0x8000a4b1u);
+  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(10)), 0x8000000au);
+  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(137)), 0x80000089u);
+  EXPECT_EQ(static_cast<uint32_t>(CoinType::kBase), 0x80002105u);
+  EXPECT_EQ(static_cast<uint32_t>(CoinType::kArbitrum), 0x8000a4b1u);
+  EXPECT_EQ(static_cast<uint32_t>(CoinType::kOptimism), 0x8000000au);
+  EXPECT_EQ(static_cast<uint32_t>(CoinType::kPolygon), 0x80000089u);
+  EXPECT_EQ(*CoinTypeToEvmChainId(CoinType::kEthereum), 1u);
+  EXPECT_EQ(*CoinTypeToEvmChainId(CoinType::kBase), 8453u);
+  EXPECT_EQ(*CoinTypeToEvmChainId(CoinType::kArbitrum), 42161u);
+  EXPECT_EQ(*CoinTypeToEvmChainId(CoinType::kOptimism), 10u);
+  EXPECT_EQ(*CoinTypeToEvmChainId(CoinType::kPolygon), 137u);
+  EXPECT_FALSE(CoinTypeToEvmChainId(CoinType::kSui).has_value());
+  EXPECT_FALSE(CoinTypeToEvmChainId(CoinType::kSolana).has_value());
+  EXPECT_FALSE(CoinTypeToEvmChainId(CoinType::kBitcoin).has_value());
+  EXPECT_TRUE(IsEvmCoinType(CoinType::kEthereum));
+  EXPECT_TRUE(IsEvmCoinType(CoinType::kBase));
+  EXPECT_TRUE(IsEvmCoinType(EvmChainIdToCoinType(11155111)));
+  EXPECT_FALSE(IsEvmCoinType(CoinType::kSui));
+  EXPECT_EQ(kEnsip11CoinTypeFlag, 0x80000000u);
+
+  const std::string evm = "0x1111111111111111111111111111111111111111";
+  const CoinType l2s[] = {CoinType::kBase, CoinType::kArbitrum,
+                          CoinType::kOptimism, CoinType::kPolygon,
+                          EvmChainIdToCoinType(11155111)};
+  for (CoinType ct : l2s) {
+    const auto enc = EncodeCoinAddress(ct, evm);
+    EXPECT_TRUE(enc.has_value());
+    if (!enc) continue;
+    EXPECT_EQ(enc->size(), 20u);
+    EXPECT_EQ(*DecodeCoinAddress(ct, *enc), evm);
+    std::vector<uint8_t> padded(32, 0);
+    std::copy(enc->begin(), enc->end(), padded.begin() + 12);
+    EXPECT_EQ(*DecodeCoinAddress(ct, padded), evm);
+  }
+
+  const Hash256 node = *Namehash("foo.eth");
+  EXPECT_EQ(ToHex(*EncodeAddrCalldata(node, CoinType::kBase)),
+            "0xf1cb7e06de9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b0"
+            "19f84f000000000000000000000000000000000000000000000000000000008000"
+            "2105");
+}
+
+void TestTextAbi() {
+  const Hash256 node = *Namehash("foo.eth");
+  EXPECT_EQ(
+      ToHex(*EncodeTextCalldata(node, "mvr.sui")),
+      "0x59d1d43cde9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b019"
+      "f84f0000000000000000000000000000000000000000000000000000000000000040"
+      "00000000000000000000000000000000000000000000000000000000000000076d76"
+      "722e73756900000000000000000000000000000000000000000000000000");
+  EXPECT_EQ(
+      ToHex(*EncodeSetTextCalldata(node, "mvr.sui", "0xabc")),
+      "0x10f13a8cde9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b019f84f"
+      "0000000000000000000000000000000000000000000000000000000000000060"
+      "00000000000000000000000000000000000000000000000000000000000000a0"
+      "0000000000000000000000000000000000000000000000000000000000000007"
+      "6d76722e73756900000000000000000000000000000000000000000000000000"
+      "0000000000000000000000000000000000000000000000000000000000000005"
+      "3078616263000000000000000000000000000000000000000000000000000000");
+
+  auto make_abi_string = [](std::string_view s, bool with_offset) {
+    const auto payload = std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    auto body = EncodeU256ForTest(s.size());
+    const auto pad = PadRight32ForTest(payload);
+    body.insert(body.end(), pad.begin(), pad.end());
+    if (!with_offset) return body;
+    auto out = EncodeU256ForTest(32);
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+  };
+  EXPECT_EQ(*DecodeAbiString(make_abi_string("hello", true)), "hello");
+  EXPECT_EQ(*DecodeAbiString(make_abi_string("hello", false)), "hello");
+  EXPECT_EQ(*DecodeAbiString(make_abi_string("mvr.version", true)), "mvr.version");
+
+  EXPECT_FALSE(DecodeAbiString({}).has_value());
+  EXPECT_FALSE(DecodeAbiString(std::vector<uint8_t>(31, 0)).has_value());
+  // Offset 0xffffffff overflows the buffer.
+  auto overflow_off = std::vector<uint8_t>(64, 0);
+  overflow_off[28] = 0xff;
+  overflow_off[29] = 0xff;
+  overflow_off[30] = 0xff;
+  overflow_off[31] = 0xff;
+  EXPECT_FALSE(DecodeAbiString(overflow_off).has_value());
+  // Length 0xffffffff at word 0 (treated as a length, rejected as > 4096).
+  auto overflow_len = std::vector<uint8_t>(64, 0);
+  overflow_len[28] = 0xff;
+  overflow_len[29] = 0xff;
+  overflow_len[30] = 0xff;
+  overflow_len[31] = 0xff;
+  EXPECT_FALSE(DecodeAbiString(overflow_len).has_value());
+  // Offset 32 but the payload is truncated before the string body.
+  auto truncated = FromHex(
+      "0x0000000000000000000000000000000000000000000000000000000000000020");
+  EXPECT_FALSE(DecodeAbiString(truncated).has_value());
+  // Offset 32, length 5, but only 4 data bytes follow the length word.
+  auto short_body = EncodeU256ForTest(32);
+  const auto slen = EncodeU256ForTest(5);
+  short_body.insert(short_body.end(), slen.begin(), slen.end());
+  short_body.insert(short_body.end(), {'h', 'e', 'l', 'l'});
+  EXPECT_FALSE(DecodeAbiString(short_body).has_value());
+}
+
+void TestAdversarial() {
+  // Truncated OffchainLookup (selector only, then short body).
+  EXPECT_FALSE(ParseOffchainLookup(FromHex("0x556f1830")).has_value());
+  EXPECT_FALSE(ParseOffchainLookup(FromHex("0x556f1830" + std::string(80, '0')))
+                   .has_value());
+
+  const auto good = BuildOffchainLookupRevert(
+      "https://ccip.example.com/{sender}/{data}");
+  const auto parsed = ParseOffchainLookup(good);
+  EXPECT_TRUE(parsed.has_value());
+  if (parsed) {
+    EXPECT_EQ(parsed->urls.size(), 1u);
+    EXPECT_EQ(parsed->urls[0], "https://ccip.example.com/{sender}/{data}");
+  }
+
+  EXPECT_FALSE(ParseOffchainLookup(
+                   BuildOffchainLookupRevert("http://ccip.example.com/x"))
+                   .has_value());
+  EXPECT_FALSE(ParseOffchainLookup(
+                   BuildOffchainLookupRevert("file:///etc/passwd"))
+                   .has_value());
+  EXPECT_FALSE(ParseOffchainLookup(
+                   BuildOffchainLookupRevert("http://127.0.0.1/ccip"))
+                   .has_value());
+  EXPECT_FALSE(ParseOffchainLookup(
+                   BuildOffchainLookupRevert("https://127.0.0.1/ccip"))
+                   .has_value());
+  EXPECT_FALSE(ParseOffchainLookup(
+                   BuildOffchainLookupRevert("https://localhost/ccip"))
+                   .has_value());
+
+  // Integer-overflow URLs offset (0xffffffff).
+  auto overflow = good;
+  for (size_t i = 36; i < 68; ++i) overflow[i] = 0xff;
+  EXPECT_FALSE(ParseOffchainLookup(overflow).has_value());
+
+  // 64-byte labels are rejected by the strict hasher and by DnsEncode.
+  const std::string sixty_four(64, 'a');
+  EXPECT_FALSE(Namehash(sixty_four + ".eth").has_value());
+  EXPECT_FALSE(DnsEncode(sixty_four + ".eth").has_value());
+  EXPECT_TRUE(NamehashAllowLongLabels(sixty_four + ".310.reverse").has_value());
+
+  // Invalid Bech32 checksum (last character flipped vs the well-known P2WPKH).
+  EXPECT_FALSE(EncodeCoinAddress(
+                   CoinType::kBitcoin,
+                   "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5")
+                   .has_value());
+  EXPECT_FALSE(EncodeCoinAddress(CoinType::kBitcoin, "bc1qinvalidchecksum")
+                   .has_value());
+
+  // Invalid Base58 alphabet and wrong length.
+  EXPECT_FALSE(EncodeCoinAddress(CoinType::kSolana, "0OIl").has_value());
+  EXPECT_FALSE(EncodeCoinAddress(CoinType::kSolana, "1").has_value());
+  EXPECT_FALSE(EncodeCoinAddress(CoinType::kSolana, "zzzz").has_value());
+}
+
+void TestBenchmark() {
+  using clock = std::chrono::steady_clock;
+  const Hash256 node = *Namehash("foo.eth");
+  const auto call60 = *EncodeAddrCalldata(node, CoinType::kEthereum);
+  const auto call784 = *EncodeAddrCalldata(node, CoinType::kSui);
+  const std::vector<std::vector<uint8_t>> calls{call60, call784};
+  constexpr int kIters = 20000;
+
+  auto run = [&](const char* name, const auto& fn) {
+    for (int i = 0; i < 64; ++i) fn();
+    const auto t0 = clock::now();
+    for (int i = 0; i < kIters; ++i) fn();
+    const auto us =
+        std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+    const double ops = (us > 0.0) ? (static_cast<double>(kIters) * 1e6 / us) : 0.0;
+    std::cout << "benchmark " << name << ": " << static_cast<long long>(ops)
+              << " ops/sec (N=" << kIters << ", " << static_cast<long long>(us)
+              << " us)\n";
+    EXPECT_TRUE(ops > 0.0);
+  };
+  run("Namehash", [] { (void)Namehash("vitalik.eth"); });
+  run("DnsEncode", [] { (void)DnsEncode("vitalik.eth"); });
+  run("EncodeMulticallCalldata",
+      [&] { (void)EncodeMulticallCalldata(calls); });
+}
+
 }  // namespace
 
 int main() {
@@ -315,7 +585,11 @@ int main() {
   RUN_TEST(TestCalldata);
   RUN_TEST(TestOffchainLookup);
   RUN_TEST(TestReverse);
+  RUN_TEST(TestEnsip11);
+  RUN_TEST(TestTextAbi);
+  RUN_TEST(TestAdversarial);
+  RUN_TEST(TestBenchmark);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "7 test cases.\n";
+            << "11 test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

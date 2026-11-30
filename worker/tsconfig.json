@@ -26,6 +26,7 @@
     "src/model-router.ts",
     "src/ambassadors.ts",
     "src/mcp.ts",
+    "src/mvr.ts",
     "worker-env.d.ts"
   ]
 }

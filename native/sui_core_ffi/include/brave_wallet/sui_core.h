@@ -77,6 +77,46 @@ inline bool VerifyNautilusEnvelope(uint8_t intent_scope,
              signature.data(), signature.size()) == SUI_FFI_OK;
 }
 
+// Non-owning view of a caller-owned buffer. Never allocates; used to pass
+// `std::string_view` / `std::span` across the C ABI without copies.
+struct ByteView {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+
+  ByteView() = default;
+  ByteView(std::span<const uint8_t> bytes)
+      : data(bytes.data()), size(bytes.size()) {}
+  ByteView(std::string_view text)
+      : data(reinterpret_cast<const uint8_t*>(text.data())),
+        size(text.size()) {}
+
+  std::span<const uint8_t> span() const {
+    return data == nullptr ? std::span<const uint8_t>()
+                           : std::span<const uint8_t>(data, size);
+  }
+};
+
+inline bool VerifyGaslessUsdcTransferBounds(std::span<const uint8_t> bcs) {
+  return sui_verify_gasless_usdc_transfer_bounds(bcs.data(), bcs.size()) ==
+         SUI_FFI_OK;
+}
+
+struct NautilusIntentScope {
+  uint8_t intent_scope = 0;
+  uint64_t timestamp_ms = 0;
+};
+
+// Decode intent + timestamp into a value type. Out pointers stay on the
+// stack; nothing is allocated across the FFI boundary.
+inline std::optional<NautilusIntentScope> DecodeNautilusIntentScope(
+    std::span<const uint8_t> message) {
+  NautilusIntentScope out;
+  const int rc = sui_decode_nautilus_intent_scope(
+      message.data(), message.size(), &out.intent_scope, &out.timestamp_ms);
+  if (rc != SUI_FFI_OK) return std::nullopt;
+  return out;
+}
+
 }  // namespace sui
 }  // namespace brave_wallet
 

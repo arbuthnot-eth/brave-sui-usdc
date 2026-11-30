@@ -20,6 +20,7 @@ import { handleEnsLookup } from './lookup';
 import { listProviders } from './model-router';
 import { kvRuntimeStore, loadRuntimeState, routeStrawmanAgent, strawmanRuntimeEnabled } from './strawman-agent-do';
 import { listAmbassadors, listBounties, prepareBountyPayout } from './ambassadors';
+import { handleMvrResolve, parseMvrNetwork } from './mvr';
 import { challengeFor, parseX402Network } from './x402';
 
 export const MCP_TOOLS = [
@@ -90,6 +91,18 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: { bountyId: { type: 'string' } },
       required: ['bountyId'],
+    },
+  },
+  {
+    name: 'mvr_resolve_contract' as const,
+    description: 'Resolve a verified multichain smart-contract address by universal name: MVR @org/pkg (Mysten Move Registry) or an ENS name (pkg.org.eth) including Sui 784, ETH 60, ENSIP-11 L2s, Solana 501, BTC 0, and mvr.* text records.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '@org/pkg, @org/pkg/N, or an ENS name such as pkg.org.eth' },
+        network: { type: 'string', description: 'mainnet (default) or testnet, for the MVR REST API' },
+      },
+      required: ['query'],
     },
   },
 ];
@@ -194,7 +207,7 @@ async function handleMcpMessage(
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-      instructions: 'Web4 tools for ENS lookup, Gas & IKA Tank, x402 Sui USDC quotes, open-weights model hosts, strawman agent state, and unsigned USDC drafts. Never auto-signs. Does not proxy consumer AI subscriptions.',
+      instructions: 'Web4 tools for ENS lookup, MVR contract resolution, Gas & IKA Tank, x402 Sui USDC quotes, open-weights model hosts, strawman agent state, ambassador bounties, and unsigned USDC drafts. Never auto-signs. Does not proxy consumer AI subscriptions.',
     });
   }
   if (method === 'tools/list') {
@@ -305,6 +318,23 @@ async function callMcpTool(
         summary: `${ambassadors.length} ambassador(s), ${bounties.length} bounty(ies).`,
         ambassadors,
         bounties,
+      };
+    }
+    case 'mvr_resolve_contract': {
+      const query = String(args.query ?? args.q ?? args.name ?? '').trim();
+      if (!query) return { ok: false, summary: 'Missing query' };
+      const network = parseMvrNetwork(args.network);
+      const data = await handleMvrResolve(query, network, env);
+      const packageId = data.mvr?.packageId;
+      const evm = data.ens?.addresses?.['60'];
+      const bits = [
+        packageId ? `MVR ${data.mvr?.name} -> ${packageId}` : '',
+        evm ? `ENS ${data.ens?.name} ETH ${evm}` : '',
+      ].filter(Boolean);
+      return {
+        ok: true,
+        summary: bits.length ? bits.join('; ') : `Resolved ${query} (${data.kind}).`,
+        data,
       };
     }
     case 'prepare_ambassador_payout': {

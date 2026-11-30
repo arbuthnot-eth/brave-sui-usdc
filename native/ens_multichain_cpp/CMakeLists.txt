@@ -12,11 +12,11 @@ add_library(ens_multichain STATIC
 target_include_directories(ens_multichain PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_options(ens_multichain PRIVATE -Wall -Wextra -Werror)
+target_compile_options(ens_multichain PRIVATE -O2 -Wall -Wextra -Werror)
 
 add_executable(ens_multichain_unittest tests/ens_multichain_unittest.cc)
 target_link_libraries(ens_multichain_unittest PRIVATE ens_multichain)
-target_compile_options(ens_multichain_unittest PRIVATE -Wall -Wextra -Werror)
+target_compile_options(ens_multichain_unittest PRIVATE -O2 -Wall -Wextra -Werror)
 
 option(ENS_ENABLE_SANITIZERS "Enable ASan and UBSan" ON)
 if(ENS_ENABLE_SANITIZERS)

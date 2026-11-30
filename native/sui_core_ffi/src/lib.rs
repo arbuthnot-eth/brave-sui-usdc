@@ -163,6 +163,85 @@ pub fn verify_nautilus_envelope(
         .map_err(|_| SUI_FFI_INVALID_SIGNATURE)
 }
 
+
+fn read_uleb128(data: &[u8], cursor: &mut usize) -> Result<usize, i32> {
+    let mut result: u64 = 0;
+    let mut shift = 0;
+    loop {
+        if *cursor >= data.len() || shift >= 64 {
+            return Err(SUI_FFI_INVALID_ARGUMENT);
+        }
+        let byte = data[*cursor];
+        *cursor += 1;
+        result |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    if result > 1024 {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    Ok(result as usize)
+}
+
+fn read_bcs_string<'a>(data: &'a [u8], cursor: &mut usize) -> Result<&'a str, i32> {
+    let len = read_uleb128(data, cursor)?;
+    let start = *cursor;
+    if start > data.len() || data.len() - start < len {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    let bytes = &data[start..start + len];
+    *cursor = start + len;
+    std::str::from_utf8(bytes).map_err(|_| SUI_FFI_INVALID_ARGUMENT)
+}
+
+/// Strict BCS check of a gasless `0x2::balance::send_funds` USDC intent:
+/// target, mainnet Circle USDC type, 32-byte addresses, amount >= 10_000,
+/// and no trailing bytes.
+pub fn verify_gasless_usdc_transfer_bounds(bcs: &[u8]) -> Result<(), i32> {
+    if bcs.is_empty() {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    let mut cursor = 0usize;
+    let target = read_bcs_string(bcs, &mut cursor)?;
+    if target != SEND_FUNDS_TARGET {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    let coin_type = read_bcs_string(bcs, &mut cursor)?;
+    if coin_type != MAINNET_USDC_TYPE {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    if bcs.len().saturating_sub(cursor) != 32 + 32 + 8 {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    let _sender = &bcs[cursor..cursor + 32];
+    cursor += 32;
+    let _recipient = &bcs[cursor..cursor + 32];
+    cursor += 32;
+    let amount_bytes: [u8; 8] = bcs[cursor..cursor + 8]
+        .try_into()
+        .map_err(|_| SUI_FFI_INVALID_ARGUMENT)?;
+    let amount = u64::from_le_bytes(amount_bytes);
+    if amount < MIN_USDC_BASE_UNITS {
+        return Err(SUI_FFI_AMOUNT_TOO_SMALL);
+    }
+    Ok(())
+}
+
+/// Extract `intent_scope` and `timestamp_ms` from a Nautilus IntentMessage
+/// without allocating. The remainder is the already-BCS-encoded payload.
+pub fn decode_nautilus_intent_scope(message: &[u8]) -> Result<(u8, u64), i32> {
+    if message.len() < 9 {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    let intent = message[0];
+    let ts_bytes: [u8; 8] = message[1..9]
+        .try_into()
+        .map_err(|_| SUI_FFI_INVALID_ARGUMENT)?;
+    Ok((intent, u64::from_le_bytes(ts_bytes)))
+}
+
 fn cstr<'a>(ptr: *const i8) -> Result<&'a str, i32> {
     if ptr.is_null() {
         return Err(SUI_FFI_INVALID_ARGUMENT);
@@ -262,6 +341,50 @@ pub extern "C" fn sui_verify_nautilus_envelope(
         let sig = unsafe { std::slice::from_raw_parts(signature, signature_len) };
         match verify_nautilus_envelope(intent_scope, timestamp_ms, payload_slice, pk, sig) {
             Ok(()) => SUI_FFI_OK,
+            Err(e) => e,
+        }
+    })
+}
+
+
+#[no_mangle]
+pub extern "C" fn sui_verify_gasless_usdc_transfer_bounds(
+    bcs: *const u8,
+    bcs_len: usize,
+) -> i32 {
+    ffi_guard(|| {
+        if bcs_len == 0 || bcs.is_null() {
+            return SUI_FFI_INVALID_ARGUMENT;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(bcs, bcs_len) };
+        match verify_gasless_usdc_transfer_bounds(slice) {
+            Ok(()) => SUI_FFI_OK,
+            Err(e) => e,
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sui_decode_nautilus_intent_scope(
+    message: *const u8,
+    message_len: usize,
+    intent_scope_out: *mut u8,
+    timestamp_ms_out: *mut u64,
+) -> i32 {
+    ffi_guard(|| {
+        if message_len == 0 || message.is_null() || intent_scope_out.is_null() || timestamp_ms_out.is_null()
+        {
+            return SUI_FFI_INVALID_ARGUMENT;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(message, message_len) };
+        match decode_nautilus_intent_scope(slice) {
+            Ok((intent, ts)) => {
+                unsafe {
+                    *intent_scope_out = intent;
+                    *timestamp_ms_out = ts;
+                }
+                SUI_FFI_OK
+            }
             Err(e) => e,
         }
     })
@@ -378,4 +501,56 @@ mod tests {
             Err(SUI_FFI_INVALID_SIGNATURE) | Err(SUI_FFI_INVALID_ARGUMENT)
         ));
     }
+
+    #[test]
+    fn gasless_bounds_accept_canonical_intent_and_reject_adversarial() {
+        let (bcs, _) = build_gasless_usdc_send_intent("0x1", "0x2", 10_000).unwrap();
+        verify_gasless_usdc_transfer_bounds(&bcs).expect("canonical intent");
+
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&[]).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&bcs[..bcs.len().saturating_sub(1)]).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+        let mut trailing = bcs.clone();
+        trailing.push(0xff);
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&trailing).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+        let mut short_amount = bcs.clone();
+        let n = short_amount.len();
+        short_amount[n - 8..].copy_from_slice(&9_999u64.to_le_bytes());
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&short_amount).unwrap_err(),
+            SUI_FFI_AMOUNT_TOO_SMALL
+        );
+        let mut bad_target = bcs.clone();
+        // Flip a byte inside the ASCII target string (after the uleb128 length).
+        bad_target[1] ^= 0x01;
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&bad_target).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn nautilus_intent_scope_decodes_official_vector() {
+        let signing = hex::decode(NAUTILUS_WEATHER_SIGNING_HEX).unwrap();
+        let (intent, ts) = decode_nautilus_intent_scope(&signing).unwrap();
+        assert_eq!(intent, NAUTILUS_WEATHER_INTENT);
+        assert_eq!(ts, NAUTILUS_WEATHER_TIMESTAMP_MS);
+        assert_eq!(
+            decode_nautilus_intent_scope(&signing[..8]).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            decode_nautilus_intent_scope(&[]).unwrap_err(),
+            SUI_FFI_INVALID_ARGUMENT
+        );
+    }
+
 }

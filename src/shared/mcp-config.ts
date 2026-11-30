@@ -23,6 +23,7 @@ export const MCP_TOOL_NAMES = [
   'draft_zero_fee_usdc_send',
   'list_ambassador_bounties',
   'prepare_ambassador_payout',
+  'mvr_resolve_contract',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

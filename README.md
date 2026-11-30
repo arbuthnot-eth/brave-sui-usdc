@@ -10,7 +10,9 @@ A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 
 
 Humans keep the keys. Scoped strawman agents act inside a budget you already signed.
 
-See [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
+**Brave Wallet Core engineering brief:** [`docs/brave-wallet-core-architecture.md`](docs/brave-wallet-core-architecture.md) — exact mapping of `native/ens_multichain_cpp/` → `components/brave_wallet/browser/ens_resolver_task.*` and `native/sui_core_ffi/` → `components/brave_wallet/rust/` + `SuiTxManager`, plus the Web3 (browser core) / Web4 (opt-in MCP, x402, Walrus, Durable Objects) boundary.
+
+See also [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
 
 Live Worker: [`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`](https://sui-usdc-worker.brandon-arbuthnot.workers.dev)
 
@@ -22,9 +24,9 @@ This is the surface that should feel like **passki** and **Brave Wallet**: a per
 - **Brave Wallet / Wallet Standard** is the second path (`Connect Brave Wallet` on the same HTTPS page). `@mysten/wallet-standard` injection lets Sui dapps in Brave discover this wallet. Brave Solana can be paired with an Ika dWallet under the same Sui alias.
 - **WaaP** (`@human.tech/waap-sdk` 1.3.0) remains as a third social-login option (Google, X, Discord, GitHub, email, or phone). No seed phrases. Keys never leave the official WaaP iframe / MPC boundary. WaaP is started only after a click — auto-starting it on page load is what previously hit `Wallet ping timed out.`
 - **Protocol-level gasless USDC** on Sui via `@mysten/sui` + `SuiGrpcClient` and `0x2::balance::send_funds` (minimum 0.01 USDC). The popup shows a **No network fee** badge. This is the same settlement rail x402 uses in Web4.
-- **ENS Universal Username** — ENSIP-9 / SLIP-44 coin types (Sui 784, ETH 60, BTC 0, SOL 501), ENSIP-19 reverse/primary names, one-click record sync, and a single-call `GET /api/ens/lookup`.
+- **ENS Universal Username** — ENSIP-9 / SLIP-44 coin types (Sui 784, ETH 60, BTC 0, SOL 501), ENSIP-11 EVM L2s (Base, Arbitrum, Optimism, Polygon), ENSIP-19 reverse/primary names, one-click record sync, and a single-call `GET /api/ens/lookup`.
 - **Ika dWallets** (`@ika.xyz/sdk` 0.3.1) — 2PC-MPC addresses for Bitcoin, Ethereum, and Solana under the same Sui owner. Ika does not sign the USDC transfer; it adds multi-chain addresses under the account.
-- **Native libraries** in [`native/`](native/) — a C++20 ENSIP-9/19 resolver and a Rust-to-C++ Sui FFI, both written to be brave-core-idiomatic. See [`native/README.md`](native/README.md).
+- **Native libraries** in [`native/`](native/) — a C++20 ENSIP-9/11/19 resolver (ENSIP-11 L2 coin types, MVR `text`/`setText` ABI, ASan/UBSan adversarial suite) and a Rust-to-C++ Sui FFI (strict BCS gasless-USDC bounds, Nautilus intent-scope decode, caller-owned buffers). Both are written to land in `brave-core`. See [`native/README.md`](native/README.md) and the [Core engineering brief](docs/brave-wallet-core-architecture.md).
 
 Canonical Circle USDC types:
 
@@ -42,7 +44,8 @@ Web4 is everything that can act *for* you without holding your root key.
 - **Personal Gas & IKA Tank** — a monthly USDC budget split into SUI and IKA, with auto-top-up thresholds, alias spend caps, and scheduled agent watches.
 - **Walrus + Seal + Nautilus** — Seal-encrypted Walrus vault and memory snapshots; Nautilus TEE attestation for address-lookup receipts; scoped agent swarm fan-out (`POST /api/swarm/fanout`).
 - **x402 over zero-fee Sui USDC** (`src/shared/x402.ts`, `worker/src/x402.ts`) — unpaid `GET /api/x402/resource` returns **HTTP 402 Payment Required** with `scheme: "exact"`, `network: "sui:mainnet"` or `sui:testnet`, Circle USDC, a recipient, a minimum of 0.01 USDC for protocol-gasless `0x2::balance::send_funds`, and an expiry. A paid request carries a base64 `X-PAYMENT` proof (Sui tx digest / signed gasless proof + `AgentCap` / `sui::allowance` budget). The Worker verifies, rejects replays and over-budget spends, debits the cap, and returns `200` with `X-PAYMENT-RESPONSE` plus the agentic resource.
-- **Portable MCP server** (`POST /api/mcp`, `src/shared/mcp-config.ts`) — JSON-RPC 2.0 Streamable HTTP so Cursor, Claude Code, Claude Desktop, ChatGPT MCP, Windsurf, Goose, or Open WebUI can call Web4 tools (`ens_lookup_address`, `tank_status`, `x402_resource_quote`, `list_hosted_models`, `agent_state`, `draft_zero_fee_usdc_send`) under a scoped `AgentCap` bearer token. The user's existing AI subscription stays inside that official client. **This Worker never proxies, scrapes, or resells Claude Pro/Max, ChatGPT Plus/Pro, Cursor Pro, or any other consumer subscription.**
+- **Portable MCP server** (`POST /api/mcp`, `src/shared/mcp-config.ts`) — JSON-RPC 2.0 Streamable HTTP so Cursor, Claude Code, Claude Desktop, ChatGPT MCP, Windsurf, Goose, or Open WebUI can call nine Web4 tools (`ens_lookup_address`, `tank_status`, `x402_resource_quote`, `list_hosted_models`, `agent_state`, `draft_zero_fee_usdc_send`, `list_ambassador_bounties`, `prepare_ambassador_payout`, `mvr_resolve_contract`) under a scoped `AgentCap` bearer token. The user's existing AI subscription stays inside that official client. **This Worker never proxies, scrapes, or resells Claude Pro/Max, ChatGPT Plus/Pro, Cursor Pro, or any other consumer subscription.**
+- **Multichain MVR contract resolution** (`GET /api/mvr/resolve?q=@org/pkg` or `pkg.org.eth`) — hits the official Mysten Move Registry (`mainnet.mvr.mystenlabs.com` / testnet) and the ENS Universal Resolver for coin types 784, 60, ENSIP-11 L2s, 501, 0, and `mvr.*` text records. Exposed as MCP tool `mvr_resolve_contract`.
 - **Open-weights x402 model hosting** (`POST /api/providers/register`, `GET /api/v1/models`, `POST /api/v1/chat/completions`) — only self-hosted engines (`ollama`, `vllm`, `llama.cpp`, `sglang`, `nautilus-tee`) may register. Consumer subscription domains are rejected. Unpaid completions return HTTP 402 with `payTo` set to the host's Sui address; paid `X-PAYMENT` settles zero-fee USDC to the host. Official metered API keys (for example OpenRouter) are **client-direct BYO-key only** (`GET /api/v1/byo-key`) and are never stored or forwarded by this Worker.
 
 ```
@@ -72,6 +75,7 @@ Popup / side panel  --opens-->  HTTPS auth bridge (Cloudflare Worker
                                                POST /api/ai/chat
                                                /api/agents/:id/*  (DO or KV)
                                                /api/x402/*        (402 / verify)
+                                               GET  /api/mvr/resolve  (MVR + ENS registry)
                                                POST /api/mcp      (official-client tools)
                                                /api/v1/models + /api/v1/chat/completions
 ```
@@ -94,7 +98,7 @@ The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `s
 
 ## Cloudflare Worker
 
-The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), x402 (`/api/x402/resource`, `/api/x402/verify`), the portable MCP server (`/api/mcp`), and ToS-compliant open-weights model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Full commands are in [`worker/README.md`](worker/README.md).
+The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), x402 (`/api/x402/resource`, `/api/x402/verify`), MVR contract resolution (`GET /api/mvr/resolve`), the portable MCP server (`/api/mcp`), and ToS-compliant open-weights model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Full commands are in [`worker/README.md`](worker/README.md).
 
 ```bash
 npm run worker:dev

@@ -8,12 +8,21 @@ mkdir -p "$TARGET"
 export CARGO_TARGET_DIR="$TARGET"
 (cd "$CRATE" && cargo build --release)
 CXX="${CXX:-c++}"
-# ASan is not mixed with the unsanitized Rust staticlib here; the Rust
-# suite and the C++ ENS suite already run under sanitizers.
-"$CXX" -std=c++20 -Wall -Wextra -Werror \
+# The C ABI only writes into caller-owned buffers (no Rust heap is freed
+# from C++), so the C++ test can run under ASan/UBSan against the
+# unsanitized staticlib without allocator mixing.
+SANITIZE="${SUI_FFI_SANITIZE:-1}"
+SAN_FLAGS=()
+if [[ "$SANITIZE" != "0" ]]; then
+  SAN_FLAGS=(-O2 -fsanitize=address,undefined -fno-omit-frame-pointer)
+fi
+"$CXX" -std=c++20 -O2 -Wall -Wextra -Werror \
+  "${SAN_FLAGS[@]}" \
   -I "$CRATE/include" \
   "$CRATE/tests/sui_core_ffi_unittest.cc" \
   "$TARGET/release/libsui_core_ffi.a" \
   -lpthread -ldl -lm \
   -o "$OUT"
-"$OUT"
+ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:halt_on_error=1}" \
+  UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1,print_stacktrace=1}" \
+  "$OUT"

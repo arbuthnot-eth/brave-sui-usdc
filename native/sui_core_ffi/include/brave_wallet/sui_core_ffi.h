@@ -58,6 +58,18 @@ int sui_verify_nautilus_envelope(uint8_t intent_scope,
                                  const uint8_t* signature,
                                  size_t signature_len);
 
+/* Strict BCS validation of a gasless send_funds USDC intent. Never
+ * allocates. Rejects truncated payloads, trailing bytes, a wrong target
+ * or coin type, and amounts below SUI_FFI_MIN_USDC_BASE_UNITS. */
+int sui_verify_gasless_usdc_transfer_bounds(const uint8_t* bcs, size_t bcs_len);
+
+/* Extract intent_scope and timestamp_ms from a Nautilus IntentMessage
+ * into caller-owned outs. Does not allocate across the FFI boundary. */
+int sui_decode_nautilus_intent_scope(const uint8_t* message,
+                                     size_t message_len,
+                                     uint8_t* intent_scope_out,
+                                     uint64_t* timestamp_ms_out);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif

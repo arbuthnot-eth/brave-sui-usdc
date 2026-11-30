@@ -1,0 +1,177 @@
+# Brave Wallet Web3 Core — Engineering Brief
+
+This document is a drop-in map from this repository's native libraries to
+[`brave/brave-core`](https://github.com/brave/brave-core) `components/brave_wallet/`.
+It is written for a Brave Wallet Core hiring manager or staff engineer: no
+roadmap poetry, no extra surface area.
+
+The line in the sand is sharp:
+
+- **Web3** lives in the browser process. It is memory-safe, has zero
+  external network bloat, and never phones an agent runtime. A human holds
+  the keys and confirms every spend.
+- **Web4** is an *optional, opt-in* layer outside `brave-core`: MCP,
+  x402, Walrus, Durable Objects, strawman `AgentCap`s. It must not leak
+  into the wallet core's signing path.
+
+## 1. `native/ens_multichain_cpp/` → `components/brave_wallet/browser/ens_resolver_task.*`
+
+The C++20 library is a self-contained, brave-core-idiomatic subset of what
+`EnsResolverTask` already does, plus the gaps this repo was built to close.
+
+| This repo (`brave_wallet::ens`) | brave-core landing zone | What it adds |
+| --- | --- | --- |
+| `KeccakHash` (dsbyte `0x01`, not NIST SHA3) | Existing `KeccakHash` in wallet utilities | Same domain; no second hash |
+| `Namehash` / `DnsEncode` | `ens_resolver_task` name prep | 63-byte label and 255-byte DNS caps; 64-hex ENSIP-19 labels via `NamehashAllowLongLabels` only |
+| `EncodeCoinAddress` / `DecodeCoinAddress` | `addr(bytes32,uint256)` encode/decode | Sui `784`, Solana `501`, BTC `0`, ETH `60`, **ENSIP-11 L2s** |
+| `EvmChainIdToCoinType` / `CoinTypeToEvmChainId` | Missing in current `brave-core` ENS PRs | `0x80000000 \| chain_id` for Base `8453`, Arbitrum `42161`, Optimism `10`, Polygon `137`; mainnet `1` stays coin type `60` |
+| `EncodeAddrCalldata` / `EncodeSetAddrCalldata` / `EncodeMulticallCalldata` | Public Resolver calldata | Existing selectors `0xf1cb7e06`, `0x8b95dd71`, `0xac9650d8` |
+| `EncodeTextCalldata` / `EncodeSetTextCalldata` / `DecodeAbiString` | Public Resolver `text` / `setText` | Selectors `0x59d1d43c` / `0x10f13a8c`. Strict 32-byte word bounds; rejects `0xffffffff` offsets and truncated payloads. Enables `mvr.version`, `mvr.sui`, `mvr.abi`, `mvr.idl`, `mvr.walrus` without heap bloat |
+| `ParseOffchainLookup` | ERC-3668 CCIP-Read in `ens_resolver_task` | HTTPS-only gateways; rejects `file://`, `http://`, loopback (`127.0.0.1`, `localhost`) |
+| `BuildReverseNode` / `VerifyForwardReverseMatch` | ENSIP-19 reverse + forward verify | EVM `*.addr.reverse`; Sui `<64-hex>.310.reverse`; Solana `<64-hex>.1f5.reverse`; constant-time compare |
+
+This is the concrete extension of Brandon's open `brave-core` ENS work:
+
+- [#41748](https://github.com/brave/brave-core/pull/41748)
+- [#41825](https://github.com/brave/brave-core/pull/41825)
+- [#41826](https://github.com/brave/brave-core/pull/41826)
+
+Those PRs established ENSIP-9 coin-type `addr` records and the resolver
+task shape. The library here is the next patch set: Sui `784`, Solana
+`501`, ENSIP-11 L2 coin types, ERC-3668 URL hardening, ENSIP-19 reverse
+verification, and MVR `text` records — all of which compile with
+`-std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined` under
+both `g++` and `clang++`.
+
+The unit test (`tests/ens_multichain_unittest.cc`) is the review artifact:
+known EIP-137 namehashes, official Bech32 / Base58 vectors, adversarial
+malformed ABI, overflow offsets, and a deterministic microbenchmark for
+`Namehash`, `DnsEncode`, and `EncodeMulticallCalldata`. Nothing in this
+library talks to the network. `EnsResolverTask` keeps the JSON-RPC /
+CCIP-Read I/O; this code only hashes, encodes, and validates.
+
+Drop path:
+
+```
+native/ens_multichain_cpp/include/brave_wallet/ens_multichain.h
+native/ens_multichain_cpp/src/ens_multichain.cc
+native/ens_multichain_cpp/src/keccak256.cc
+        │
+        ▼
+components/brave_wallet/browser/ens_multichain.h
+components/brave_wallet/browser/ens_multichain.cc
+components/brave_wallet/browser/ens_resolver_task.{h,cc}   # call sites only
+```
+
+No Chromium `//third_party` additions. No viem, no ethers, no RTTI.
+
+## 2. `native/sui_core_ffi/` → `components/brave_wallet/rust/` + `SuiTxManager`
+
+Modeled on the existing `components/brave_wallet/rust/` FFI pattern:
+Rust owns the cryptographic and BCS logic; a tiny C ABI never panics
+across the boundary (`catch_unwind` → `SUI_FFI_*` status codes); a C++20
+RAII header (`brave_wallet::sui`) is the only thing `SuiTxManager` should
+include.
+
+| C ABI / C++ wrapper | Role in `SuiTxManager` |
+| --- | --- |
+| `sui_normalize_address` / `NormalizeAddress` | Strict 32-byte `0x` + 64 hex. Caller-owned output buffer. |
+| `sui_build_gasless_usdc_send_intent` / `BuildGaslessUsdcSendIntent` | Deterministic BCS preview of protocol-level **zero-fee** Circle USDC `0x2::balance::send_funds` plus a Blake2b-256 digest. Enforces the 10,000 base-unit (0.01 USDC) minimum and the mainnet Circle USDC type. |
+| `sui_verify_gasless_usdc_transfer_bounds` / `VerifyGaslessUsdcTransferBounds` | Strict BCS re-parse of that intent: target, coin type, addresses, amount, no trailing bytes. The wallet can re-validate a preview before the human confirms. |
+| `sui_verify_nautilus_envelope` / `VerifyNautilusEnvelope` | RFC-8032 Ed25519 verification of a Sui Nautilus `IntentMessage { intent, timestamp_ms, payload }`. Official Mysten weather vector is a unit test. |
+| `sui_decode_nautilus_intent_scope` / `DecodeNautilusIntentScope` | Extracts `intent_scope` and `timestamp_ms` into caller-owned out-params. **No allocation crosses the FFI boundary.** |
+| `ByteView` (`std::string_view` / `std::span`) | Non-owning view helper so C++ call sites do not copy into `std::string` just to call C. |
+
+`SuiTxManager` (new, next to `EthTxManager` / `SolanaTxManager`) should:
+
+1. Build the unsigned `send_funds` intent in Rust.
+2. Show the preview and digest in the confirmation bubble.
+3. Re-run `VerifyGaslessUsdcTransferBounds` on the bytes about to be signed.
+4. Hand the payload to the existing Brave Wallet signer (passkey, hardware,
+   or imported key). The FFI never holds a private key.
+
+Adversarial coverage (`tests/sui_core_ffi_unittest.cc` + `cargo test`):
+null pointers, zero lengths, truncated BCS, amount below the protocol
+minimum, flipped signature bits, wrong enclave key. The C++ integration
+test is compiled with ASan/UBSan against the Rust staticlib; every out
+buffer is caller-owned, so there is no allocator mixing and no leak.
+
+Drop path:
+
+```
+native/sui_core_ffi/src/lib.rs
+native/sui_core_ffi/include/brave_wallet/sui_core_ffi.h
+native/sui_core_ffi/include/brave_wallet/sui_core.h
+        │
+        ▼
+components/brave_wallet/rust/src/sui_core.rs      # or a sui_core crate)
+components/brave_wallet/rust/lib.rs               # cxx / c-abi exports
+components/brave_wallet/browser/sui_core.h        # RAII header
+components/brave_wallet/browser/sui_tx_manager.*  # new manager
+```
+
+## 3. Web3 vs Web4 boundary
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Web3 — brave-core / this repo's native/                    │
+│  Human-controlled. In-process. No agent runtime.            │
+│                                                             │
+│  passkeys, Brave Wallet, Wallet Standard                    │
+│  ens_multichain_cpp  (ENSIP-9/11/19, ERC-3668, MVR text)    │
+│  sui_core_ffi        (gasless USDC BCS, Nautilus verify)    │
+│  SuiTxManager confirmation UI                               │
+└──────────────────────────────┬──────────────────────────────┘
+                               │ optional, user-opt-in
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│  Web4 — this repo's Worker + extension UI, NOT brave-core   │
+│                                                             │
+│  POST /api/mcp          portable MCP tools (official AI     │
+│                         clients; never a subscription proxy)│
+│  GET  /api/mvr/resolve  Mysten MVR + ENS contract registry  │
+│  /api/x402/*            HTTP 402 over zero-fee Sui USDC     │
+│  StrawmanAgentDO        Durable Objects / KV, AgentCap      │
+│  Walrus + Seal          encrypted vault, not in the browser │
+│                         signing path                        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+Rules that must survive a `brave-core` review:
+
+1. **The browser core must compile and sign with no Worker, no MCP, no
+   Durable Object, and no x402 dependency.** `native/` already does.
+2. **Web4 may call Web3 helpers; Web3 must never call Web4.** A strawman
+   agent can ask the Worker to *draft* a `send_funds` intent. Only the
+   Web3 wallet confirms it. MCP tool `draft_zero_fee_usdc_send` returns
+   `autoSign: false` and that is not negotiable.
+3. **No consumer-AI ToS violation in either layer.** The MCP server is a
+   tool endpoint for the user's official client (Cursor, Claude Code,
+   ChatGPT MCP). It does not proxy, scrape, or resell Claude Pro, ChatGPT
+   Plus, or Cursor Pro.
+4. **Memory safety is a release condition, not a nice-to-have.** C++ is
+   built with ASan/UBSan; Rust does not panic across FFI; every buffer
+   the C ABI writes is caller-owned.
+
+The live Worker (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`)
+is the Web4 demonstration, not a prerequisite for merging the native
+libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
+exist so an agent can resolve `@org/pkg` or `pkg.org.eth` to a verified
+package id — still read-only, still outside the signer.
+
+## 4. What a first `brave-core` PR should contain
+
+A single, reviewable PR:
+
+1. Land `ens_multichain.{h,cc}` next to `ens_resolver_task` and wire
+   ENSIP-11 + ENSIP-19 + hardened CCIP-Read + `text`/`setText`.
+2. Land the `sui_core` Rust crate and C++ RAII header. Do **not** land
+   `SuiTxManager` UI in the same PR unless the FFI is already reviewed.
+3. Bring the unit tests and sanitizer flags with the code. Do not
+   "add tests later."
+4. Leave MCP, x402, Walrus, and Durable Objects in this repository.
+   Link this brief from the PR description so the boundary is explicit.
+
+That is the whole argument: small, tested, memory-safe C++ and Rust that
+extends work already in flight, with a hard wall between the wallet core
+and the agentic layer.

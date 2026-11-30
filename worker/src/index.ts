@@ -13,6 +13,7 @@
  *   GET  /api/ens/resolve     — ENS Universal Username (ENSIP-9 / SLIP-44)
  *   GET  /api/ens/reverse     — ENSIP-19 primary name for EVM, Sui (784), or Solana (501)
  *   GET  /api/ens/lookup      — single-call reverse + forward (primary Solana 501 + multichain)
+ *   GET  /api/mvr/resolve     — MVR @org/pkg + ENS contract registry (ENSIP-11 L2s, mvr.* text)
  *   POST /api/swarm/lookup    — lookup + optional Walrus snapshot pin
  *   POST /api/swarm/fanout    — scoped strawman agent swarm fan-out
  *   GET  /api/tank/:owner     — Personal Gas & IKA Tank
@@ -65,6 +66,7 @@ import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './s
 import { handleMcp } from './mcp';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
 import { handleAmbassadorRoutes } from './ambassadors';
+import { handleMvrResolve, MvrHttpError, parseMvrNetwork } from './mvr';
 
 export { StrawmanAgentDO };
 
@@ -154,6 +156,7 @@ export default {
         mcp: true,
         modelRouter: true,
         ambassadors: true,
+        mvr: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -425,6 +428,16 @@ export default {
         return json({ ok: false, error: 'Method not allowed' }, 405, origin, env, 'GET, POST, OPTIONS');
       }
       return handleX402(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/mvr/resolve') {
+      try {
+        const q = url.searchParams.get('q') ?? url.searchParams.get('name') ?? '';
+        return json(await handleMvrResolve(q, parseMvrNetwork(url.searchParams.get('network')), env), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        const status = error instanceof MvrHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : 'MVR resolve failed.' }, status, origin, env, 'GET, OPTIONS');
+      }
     }
 
     if (url.pathname === '/api/mcp') {

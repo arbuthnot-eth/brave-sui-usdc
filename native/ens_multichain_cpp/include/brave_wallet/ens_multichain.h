@@ -24,13 +24,27 @@ Hash256 KeccakHash(std::span<const uint8_t> data);
 
 namespace ens {
 
-// SLIP-44 coin types used as ENSIP-9 `addr(bytes32,uint256)` ids.
+// SLIP-44 coin types used as ENSIP-9 `addr(bytes32,uint256)` ids, plus
+// ENSIP-11 EVM L2 coin types (`0x80000000 | chain_id`). Ethereum mainnet
+// stays 60 — it is not `0x80000001`.
+inline constexpr uint32_t kEnsip11CoinTypeFlag = 0x80000000u;
+
 enum class CoinType : uint32_t {
   kBitcoin = 0,
   kEthereum = 60,
   kSolana = 501,
   kSui = 784,
+  kOptimism = kEnsip11CoinTypeFlag | 10u,
+  kPolygon = kEnsip11CoinTypeFlag | 137u,
+  kArbitrum = kEnsip11CoinTypeFlag | 42161u,
+  kBase = kEnsip11CoinTypeFlag | 8453u,
 };
+
+// ENSIP-11: Base 8453, Arbitrum 42161, Optimism 10, Polygon 137, and any
+// other EVM chain id map to `0x80000000 | chain_id`. Chain id 1 stays 60.
+CoinType EvmChainIdToCoinType(uint32_t chain_id);
+std::optional<uint32_t> CoinTypeToEvmChainId(CoinType coin_type);
+bool IsEvmCoinType(CoinType coin_type);
 
 struct OffchainLookup {
   std::string sender;              // 0x-prefixed 20-byte address
@@ -56,9 +70,9 @@ std::optional<Hash256> NamehashAllowLongLabels(std::string_view name);
 // Rejects labels longer than 63 bytes and encodings longer than 255 bytes.
 std::optional<std::vector<uint8_t>> DnsEncode(std::string_view name);
 
-// ENSIP-9 coin-type address encode/decode.
-// Sui (784): 32 raw bytes. EVM (60): 20 bytes. Solana (501): 32-byte Base58.
-// BTC (0): P2WPKH scriptPubKey `0x0014` + 20-byte witness program (bc1q...).
+// ENSIP-9 / ENSIP-11 coin-type address encode/decode.
+// Sui (784): 32 raw bytes. EVM (60 and every ENSIP-11 L2): 20 bytes.
+// Solana (501): 32-byte Base58. BTC (0): P2WPKH `0x0014` + 20-byte witness.
 std::optional<std::vector<uint8_t>> EncodeCoinAddress(CoinType coin_type,
                                                     std::string_view address);
 std::optional<std::string> DecodeCoinAddress(CoinType coin_type,
@@ -68,6 +82,8 @@ std::optional<std::string> DecodeCoinAddress(CoinType coin_type,
 //   addr(bytes32,uint256)              selector 0xf1cb7e06
 //   setAddr(bytes32,uint256,bytes)     selector 0x8b95dd71
 //   multicall(bytes[])                 selector 0xac9650d8
+//   text(bytes32,string)               selector 0x59d1d43c
+//   setText(bytes32,string,string)     selector 0x10f13a8c
 std::optional<std::vector<uint8_t>> EncodeAddrCalldata(const Hash256& node,
                                                        CoinType coin_type);
 std::optional<std::vector<uint8_t>> EncodeSetAddrCalldata(
@@ -76,6 +92,17 @@ std::optional<std::vector<uint8_t>> EncodeSetAddrCalldata(
     std::span<const uint8_t> address_bytes);
 std::optional<std::vector<uint8_t>> EncodeMulticallCalldata(
     std::span<const std::vector<uint8_t>> calls);
+
+// MVR / ENS text records (`mvr.version`, `mvr.sui`, `mvr.abi`, `mvr.idl`,
+// `mvr.walrus`). Encoders use strict 32-byte word padding. `DecodeAbiString`
+// rejects overflowing offsets (e.g. 0xffffffff) and truncated payloads.
+std::optional<std::vector<uint8_t>> EncodeTextCalldata(const Hash256& node,
+                                                       std::string_view key);
+std::optional<std::vector<uint8_t>> EncodeSetTextCalldata(
+    const Hash256& node,
+    std::string_view key,
+    std::string_view value);
+std::optional<std::string> DecodeAbiString(std::span<const uint8_t> data);
 
 // ERC-3668 OffchainLookup (`0x556f1830`). Rejects non-HTTPS URLs and
 // malformed ABI offsets.

@@ -23,6 +23,39 @@ export type EnsChain = keyof typeof ENS_COIN_TYPE;
 
 export const ENS_COIN_TYPES: Record<EnsChain, number> = ENS_COIN_TYPE;
 
+/** ENSIP-11: EVM L2 coin type = `0x80000000 | chainId`. Ethereum mainnet stays 60. */
+export const ENSIP11_COIN_TYPE_FLAG = 0x8000_0000;
+
+export const ENS_EVM_L2_CHAIN_ID = {
+  optimism: 10,
+  polygon: 137,
+  arbitrum: 42161,
+  base: 8453,
+} as const;
+
+export function evmChainIdToCoinType(chainId: number): number {
+  if (!Number.isInteger(chainId) || chainId < 0 || chainId > 0x7fff_ffff) {
+    throw new EnsResolutionError('Invalid EVM chain id.', 'invalid');
+  }
+  if (chainId === 1) return ENS_COIN_TYPE.eth;
+  return (ENSIP11_COIN_TYPE_FLAG | chainId) >>> 0;
+}
+
+export function coinTypeToEvmChainId(coinType: number): number | undefined {
+  if (coinType === ENS_COIN_TYPE.eth) return 1;
+  if ((coinType & ENSIP11_COIN_TYPE_FLAG) !== 0) return (coinType & ~ENSIP11_COIN_TYPE_FLAG) >>> 0;
+  return undefined;
+}
+
+export const ENS_EVM_L2_COIN_TYPE = {
+  optimism: evmChainIdToCoinType(ENS_EVM_L2_CHAIN_ID.optimism),
+  polygon: evmChainIdToCoinType(ENS_EVM_L2_CHAIN_ID.polygon),
+  arbitrum: evmChainIdToCoinType(ENS_EVM_L2_CHAIN_ID.arbitrum),
+  base: evmChainIdToCoinType(ENS_EVM_L2_CHAIN_ID.base),
+} as const;
+
+export const MVR_ENS_TEXT_KEYS = ['mvr.version', 'mvr.sui', 'mvr.abi', 'mvr.idl', 'mvr.walrus'] as const;
+
 export const ZERO_NODE = '0x' + '00'.repeat(32);
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
