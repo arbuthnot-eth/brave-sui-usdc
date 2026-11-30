@@ -1,5 +1,7 @@
 /**
- * Cloudflare Worker for the Sui USDC Brave extension.
+ * Atlas — Cloudflare Edge Plane for the Sui USDC / iUSD Brave extension.
+ * The Cloudflare script name stays `sui-usdc-worker` so the live hostname,
+ * AGENT_STORE KV, StrawmanAgentDO SQLite class, and AI binding stay intact.
  * Matches passki style (JSONC + TypeScript + observability).
  *
  * Local:  npm run worker:dev
@@ -19,7 +21,10 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/health", "/pay*", "/demo/*", "/api/*"]
+    "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/health", "/metrics", "/pay*", "/demo/*", "/api/*"]
+  },
+  "ai": {
+    "binding": "AI"
   },
   "observability": {
     "enabled": true,

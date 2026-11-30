@@ -3,10 +3,10 @@
 [![CI](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml/badge.svg)](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and a Cloudflare Worker that bridges human-controlled Web3 keys to an autonomous Web4 agentic layer.
+A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and **Atlas**, a Cloudflare Edge Plane that bridges human-controlled Web3 keys to an autonomous Web4 agentic layer.
 
 - **Web3 — Human-Controlled Core** (`passki` & Brave Wallet): passkeys, Brave Wallet / Brave Solana, WaaP, protocol-level zero-fee Sui USDC, ENSIP-9/19 multichain usernames, Ika dWallets, and `native/` C++20 + Rust FFI written to land in `brave-core`.
-- **Web4 — Autonomous Agentic Layer**: Lastbook-style local-first AI, Cloudflare Agents (`StrawmanAgentDO`), Sui `AgentCap` + `sui::allowance`, Personal Gas & IKA Tank, Walrus + Seal + Nautilus TEE verification, and **x402 zero-fee Sui USDC agentic payments**.
+- **Web4 — Autonomous Agentic Layer**: Lastbook-style local-first AI, **Atlas** (Cloudflare Workers + SQLite Durable Objects + Alarms + Workers AI Gemma), Sui `AgentCap` + `sui::allowance`, Personal Gas & IKA Tank, Walrus + Seal + Nautilus TEE verification, and **x402 zero-fee Sui USDC (iUSD rails) agentic payments**.
 
 Humans keep the keys. Scoped strawman agents act inside a budget you already signed.
 
@@ -14,7 +14,7 @@ Humans keep the keys. Scoped strawman agents act inside a budget you already sig
 
 See also [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
 
-Live Worker: [`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`](https://sui-usdc-worker.brandon-arbuthnot.workers.dev)
+Live Atlas (script `sui-usdc-worker`, unchanged hostname): [`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`](https://sui-usdc-worker.brandon-arbuthnot.workers.dev)
 
 ## Web3 — Human-Controlled Core
 
@@ -37,7 +37,7 @@ Canonical Circle USDC types:
 
 Web4 is everything that can act *for* you without holding your root key.
 
-- **Lastbook-style local-first AI** (`src/shared/local-ai.ts`) with an Ask AI tab. Default mode is **Offline Local**: an in-memory BM25 index over decrypted Walrus vault records, memory notes, ENS/Sui aliases, Ika addresses, and Gas & IKA Tank state. Answers cite exact Walrus blob IDs and memory timestamps. Optional **Local Gemma/Ollama** talks only to a pinned `127.0.0.1` / `localhost` allowlist. **Cloudflare Agent** posts to `POST /api/ai/chat` (Workers AI or OpenRouter when configured; otherwise a deterministic tool-router so the route never 500s). Vault plaintext leaves the device only when you opt in.
+- **Lastbook-style local-first AI** (`src/shared/local-ai.ts`) with an Ask AI tab. Default mode is **Offline Local**: an in-memory BM25 index over decrypted Walrus vault records, memory notes, ENS/Sui aliases, Ika addresses, and Gas & IKA Tank state. Answers cite exact Walrus blob IDs and memory timestamps. Optional **Local Gemma/Ollama** talks only to a pinned `127.0.0.1` / `localhost` allowlist. **Atlas Edge Plane** posts to `POST /api/ai/chat` (Workers AI or OpenRouter when configured; otherwise a deterministic tool-router so the route never 500s). Vault plaintext leaves the device only when you opt in.
 - **Deterministic tools** — `lookup_address`, `check_tank`, `search_vault`, `draft_usdc_send` (preview only, never auto-sign), and `pay_x402_resource`.
 - **Cloudflare Agents runtime** — `StrawmanAgentDO` is a native SQLite-backed Durable Object (`STRAWMAN_AGENTS`) with an automatic `AGENT_STORE` KV / memory fallback so the live Worker stays green if a DO migration cannot attach. HTTP + WebSocket at `/api/agents/:agentCapId/{chat,state,schedule}` (plural; does not collide with `/api/agent/*`).
 - **Sui `AgentCap` + `sui::allowance`** — disposable Ed25519 strawman keys with scoped rights (`READ_VAULT`, `WRITE_STORAGE`, `READ_MEMORY`, `APPEND_MEMORY`, `SPEND_USDC`). The agent never receives the passkey / Brave Wallet / WaaP / Ika root key. One-click revoke wipes the Worker-held secret.
@@ -97,13 +97,50 @@ The **Vault**, **Agents**, **Memory**, and **Ask AI** tabs turn the wallet into 
 - **Vault** — encrypt a note or file (Seal when `VITE_VAULT_PACKAGE_ID` is set; otherwise a local AES-GCM envelope), upload a deletable Walrus blob via the Worker proxy, and keep a user-owned blob registry.
 - **Agents** — mint a disposable Ed25519 strawman key with scoped rights and an optional official `sui::allowance` USDC cap. The agent never receives the Web3 root key.
 - **Memory** — run a bounded Worker task (`append_note` or `summarize`) under those scopes and append an encrypted snapshot to the `MemoryHead` chain on Walrus.
-- **Ask AI** — local-first retrieval with privacy-mode badges (`Offline Local`, `Local Gemma/Ollama`, `Cloudflare Agent`), cited Walrus blobs, and tool result cards.
+- **Ask AI** — local-first retrieval with privacy-mode badges (`Offline Local`, `Local Gemma/Ollama`, `Atlas Edge Plane`), cited Walrus blobs, and tool result cards.
 
 The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `seal_approve_owner`, `seal_approve_agent`). Testnet package: `0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f`. Publish with Sui CLI ≥ 1.80, then set `VITE_VAULT_PACKAGE_ID` / `VITE_VAULT_PACKAGE_LATEST`. Until then the UI works against local state + Walrus. Nautilus lookup intents live in `move/nautilus_lookup`.
 
-## Cloudflare Worker
+## Atlas — Cloudflare Reference Architecture
 
-The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), x402 (`/api/x402/resource`, `/api/x402/verify`), MVR contract resolution (`GET /api/mvr/resolve`), the portable MCP server (`/api/mcp`), and ToS-compliant open-weights model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Full commands are in [`worker/README.md`](worker/README.md).
+**Atlas** is the branded Cloudflare Edge Plane in front of this wallet. The live script and hostname stay `sui-usdc-worker` (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`) so KV, the SQLite Durable Object class, migrations, and the `AI` binding are not disrupted. Health and edge-status identify the product as `name: "Atlas"`, `service: "atlas"`, `legacyService: "sui-usdc-worker"`.
+
+This is a reusable, customer-ready reference implementation of the Cloudflare Developer Platform — the same shape a Forward Deployed Engineer would leave with a design partner.
+
+```
+Brave Wallet / passki / WaaP     Atlas (Cloudflare Edge Plane)        Chains & inference
+(Web3, in-browser, no auto-sign)  Workers + KV + SQLite DO + AI         Sui / ENS / Walrus
+         |                                    |                                  |
+         |  HTTPS bridge, /pay, /api/v1/*     |  0x2::balance::send_funds        |
+         |  X-API-Version: 2026-11-30         |  Workers AI Google Gemma         |
+         +------------------------------------+----------------------------------+
+```
+
+| Pillar | What ships | Why it is here |
+| --- | --- | --- |
+| **Workers** | `worker/` on the existing `sui-usdc-worker` script, `nodejs_compat`, smart placement, `observability.enabled` | One isolate serves the auth bridge, pay links, x402, MCP, and inference quotes. |
+| **KV** | `AGENT_STORE` `c659a2c0949f4eef9388a5a390de68f9` | Agent keys, rental receipts, and flag-safe fallbacks when a unit test has no DO. |
+| **SQLite Durable Objects + Alarms** | `StrawmanAgentDO` `0e4878d67d604628b3d57250f56a71ac` (`new_sqlite_classes`, tag `v1-strawman-agent-do`) | Strongly consistent `leases`, `x402_receipts` (replay-safe), `tank_ledger`, `firewall_audit`, `feature_flags`. `alarm()` expires leases and reschedules the next active expiry. |
+| **Workers AI Gemma** | `[ai] binding = "AI"` and `engine: "cloudflare-workers-ai"` | Official current models, default `@cf/google/gemma-4-26b-a4b-it`, plus `@cf/aisingapore/gemma-sea-lion-v4-27b-it`. Deprecated LoRA/Gemma 3 IDs are catalogued, not routed. |
+| **Versioned JSON APIs** | `X-API-Version: 2026-11-30`, `X-Request-Id`, `X-Edge-Colo`, `X-Durable-Object-SQLite` | Legacy `/api/...` stays; `/api/v1/flags`, `/api/v1/slo`, `/api/v1/health`, `/api/v1/models` are aliases or the current contract. |
+| **Feature flags + rollback** | `GET /api/v1/flags` (and `/api/flags`) + DO `feature_flags` + `ATLAS_DISABLED_FLAGS` | Each flag (`creator_micro_tips`, `brave_pay_links`, `wallet_firewall`, `workers_ai_gemma`, `google_strawman_rentals`, `founder_treasury_onboarding`) has a kill switch, rollback criteria, and a rollback action. |
+| **Prometheus + SLOs** | `GET /metrics` (text exposition 0.0.4) and `GET /api/v1/slo` | `atlas_http_requests_total`, `atlas_firewall_decisions_total{decision=...}`, `atlas_x402_quotes_total`, `atlas_active_leases`, `atlas_slo_availability_target 0.999`, `atlas_slo_p95_latency_ms_target 250`. |
+
+### Real-world edge notes (friction we actually hit)
+
+- **Same-origin self-fetch.** `GET /api/creator/discover?url=https://…/demo/creator` must not call itself on the same Worker (the subrequest can 404 or recurse). Atlas short-circuits the local demo document and only fetches SSRF-safe remote HTTPS URLs.
+- **Edge WAF is not a Unicode name guard.** Cloudflare WAF can stop obvious injection, but ENS/SuiNS spoofing (bidi overrides, zero-width characters, mixed-script confusables, address poisoning) is an *application-layer* problem. `ValidateNameForDisplay` / `DetectAddressPoisoning` in C++20 (`brave_wallet::ens`) and the TypeScript twin run in the wallet and on Atlas before any tip or pay link is offered.
+- **4 MB Worker script cap.** The official WaaP `/bridge.js` bundle is gzip+base64 embedded and decompressed on demand so API deploys stay under the limit.
+- **DO migrations are one-shot.** The SQLite class is already live. Redeploys keep the existing `v1-strawman-agent-do` tag and never orphan `StrawmanAgentDO`.
+- **AI binding is a permission, not a code path.** The `[ai]` binding is declared in `worker/wrangler.jsonc`. If a token cannot attach it, Atlas still serves quotes, flags, and metrics; `workersAi: false` is reported honestly on `/api/cf/edge-status`.
+- **Extension popup windows are not tabs.** `chrome.tabs.query({ currentWindow: true })` can miss `/demo/creator` when the toolbar popup opens. Atlas discovery uses `lastFocusedWindow` plus a `chrome.scripting.executeScript` fallback.
+- **Tests use the KV/memory fallback on purpose.** Unit tests do not spin a real Durable Object; `MemoryEdgeStore` is the bit-compatible twin of `ctx.storage.sql.exec`.
+
+### How the three teams should read this
+
+- **Brave Web3 Core:** C++20 ENSIP-9/11/19 + anti-spoofing, Rust-to-C++ `sui_core_ffi` (no blind signing, `sui_evaluate_wallet_firewall`), `native/BUILD.gn.example`, `native/brave_wallet_sui.mojom`. The browser core compiles with no Worker dependency.
+- **Stripe Atlas / full-stack edge:** versioned REST JSON, feature flags with exit criteria, Prometheus metrics, published SLOs/SLIs, structured trace ids, and zero-fee founder/ambassador USDC treasury flows.
+- **Cloudflare FDE:** this section *is* the reference architecture — Workers + KV + SQLite DOs + Alarms + Workers AI + observability — plus the edge cases above, ready to reuse with another customer.
 
 ```bash
 npm run worker:dev
@@ -111,7 +148,7 @@ npm run worker:dev
 cloudflared tunnel --url http://localhost:8787
 ```
 
-The durable `AGENT_STORE` KV namespace is `c659a2c0949f4eef9388a5a390de68f9`. The `STRAWMAN_AGENTS` Durable Object binding is declared in `worker/wrangler.jsonc`; if a live deploy cannot attach the SQLite migration, those routes fall back to KV automatically.
+Atlas also serves the HTTPS auth bridge, `POST /api/sponsor`, `/api/walrus/*`, ENS/MVR lookup, the Gas & IKA Tank, `/api/agent/*`, `/api/agents/:id/*`, `/api/ai/chat`, x402, `/api/mcp`, pay links, creator discovery, and ToS-compliant model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Smoke: `/health`, `/api/cf/edge-status`, `/api/v1/flags`, `/metrics`, `/api/v1/slo`, `/api/v1/models`. Commands: [`worker/README.md`](worker/README.md).
 
 ## Cross-Chain Ambassador Bounty & Payout
 

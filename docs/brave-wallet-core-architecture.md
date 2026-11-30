@@ -14,6 +14,39 @@ The line in the sand is sharp:
   x402, Walrus, Durable Objects, strawman `AgentCap`s. It must not leak
   into the wallet core's signing path.
 
+
+## 0. Three-team reading guide (Brave, Stripe Atlas, Cloudflare FDE)
+
+This repository is one product with three review surfaces:
+
+- **Brave Web3 Core** — sections 1–4 below. Memory-safe C++20 (`brave_wallet::ens`, BIP/EIP/ENSIP-9/11/19, anti-spoofing) and Rust-to-C++ FFI (`sui_core_ffi`, no blind signing, local wallet firewall), wired through `native/BUILD.gn.example` and `native/brave_wallet_sui.mojom`. User privacy is the default: the browser core never phones Atlas to sign.
+- **Stripe Atlas / Full-Stack Edge** — versioned REST JSON (`X-API-Version: 2026-11-30`, `X-Request-Id`), feature flags with explicit rollback criteria and kill switches (`GET /api/v1/flags`), Prometheus `/metrics` plus published SLOs/SLIs (`GET /api/v1/slo`, availability 0.999, p95 250 ms), and zero-fee founder/ambassador USDC treasury flows.
+- **Cloudflare Senior Forward Deployed Engineer** — the Atlas reference architecture in the README and in §0a is a reusable Developer Platform implementation: Workers, KV, SQLite Durable Objects + Alarms, Workers AI Google Gemma, security, and observability, including real edge friction (same-origin self-fetch, WAF vs. application-layer Unicode guards, 4 MB script limits, one-shot DO migrations).
+
+The live hostname remains `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. The product name is **Atlas** (`service: "atlas"`, `legacyService: "sui-usdc-worker"`).
+
+## 0a. Atlas Cloudflare Reference Architecture
+
+```
+Brave Wallet (Web3 core)  <-->  Atlas Edge Plane (Cloudflare)  <-->  Sui / ENS / Walrus / Workers AI
+   C++20 + Rust FFI              Workers + KV + SQLite DO             0x2::balance::send_funds
+   Confirmation sheet            Alarms, flags, /metrics, Gemma       ENSIP-19 / MVR / x402
+```
+
+| Binding | ID / name | Role |
+| --- | --- | --- |
+| Worker script | `sui-usdc-worker` (do not rename) | HTTPS edge, `/api` and `/api/v1` contracts |
+| KV | `AGENT_STORE` `c659a2c0949f4eef9388a5a390de68f9` | Fallback + durable documents |
+| SQLite DO | `StrawmanAgentDO` `0e4878d67d604628b3d57250f56a71ac` | `leases`, `x402_receipts`, `tank_ledger`, `firewall_audit`, `feature_flags`; `alarm()` expires leases |
+| AI | binding `AI` | `@cf/google/gemma-4-26b-a4b-it` and current Gemma-family models |
+
+**Edge notes that belong in a reference architecture, not a footnote:**
+
+1. **Same-origin self-fetch.** Discovering `/demo/creator` through `/api/creator/discover` must short-circuit. A Worker fetching its own URL is a classic production foot-gun (404s, recursion, or burned subrequest budget).
+2. **WAF vs. application-layer Unicode guardrails.** A Cloudflare WAF is necessary and insufficient for name security. Homograph, bidi, and zero-width spoofs are rejected by `ValidateNameForDisplay` in the wallet core and again on Atlas before a tip or pay link is shown. Security is layered; it is not "the edge will catch it."
+3. **Script size and bindings.** Official WaaP `bridge.js` is gzip-embedded to stay under the 4 MB API upload cap. Deployments keep the existing DO migration tag. The `AI` binding is declared in `worker/wrangler.jsonc`; status is reflected on `GET /api/cf/edge-status` rather than assumed.
+
+
 ## 1. `native/ens_multichain_cpp/` → `components/brave_wallet/browser/ens_resolver_task.*`
 
 The C++20 library is a self-contained, brave-core-idiomatic subset of what
@@ -164,9 +197,9 @@ Rules that must survive a `brave-core` review:
    built with ASan/UBSan; Rust does not panic across FFI; every buffer
    the C ABI writes is caller-owned.
 
-The live Worker (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`)
-is the Web4 demonstration, not a prerequisite for merging the native
-libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
+The live Atlas edge (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`,
+script name unchanged) is the Web4 demonstration, not a prerequisite for
+merging the native libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
 exist so an agent can resolve `@org/pkg` or `pkg.org.eth` to a verified
 package id — still read-only, still outside the signer.
 

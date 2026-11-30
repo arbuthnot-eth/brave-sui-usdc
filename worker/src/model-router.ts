@@ -11,14 +11,26 @@ import {
   BYO_KEY_POLICY,
   dryRunChatCompletion,
   parseModelSelector,
+  parseUsdcAmountToUnits,
   quoteCompletionUnits,
   toOpenAiModelCard,
   validateProviderRegistration,
   type RegisteredModelProvider,
 } from '../../src/shared/model-router';
 import { isSuiAddress } from '../../src/shared/x402';
+import { MIN_USDC_BASE_UNITS } from '../../src/shared/config';
+import {
+  DEFAULT_WORKERS_AI_GEMMA,
+  WORKERS_AI_ENGINE,
+  catalogWorkersAiGemma,
+  isWorkersAiEngine,
+  isWorkersAiGemmaId,
+  toWorkersAiModelCard,
+  workersAiGemmaModel,
+} from '../../src/shared/workers-ai-gemma';
 import { handleEnsLookup } from './lookup';
 import {
+  merchantFor,
   settleX402,
   x402ChallengeResponse,
   x402PaidResponse,
@@ -163,11 +175,17 @@ export async function handleProviderRegister(request: Request, env: Env, cors: H
 
 export async function handleModelsList(env: Env, cors: Headers): Promise<Response> {
   const providers = await listProviders(env);
+  const workersAi = catalogWorkersAiGemma().map(toWorkersAiModelCard);
   return new Response(JSON.stringify({
     object: 'list',
-    data: providers.map(toOpenAiModelCard),
+    data: [...workersAi, ...providers.map(toOpenAiModelCard)],
+    workersAi: {
+      binding: Boolean(env.AI),
+      engine: WORKERS_AI_ENGINE,
+      models: workersAi,
+    },
     byoKey: BYO_KEY_POLICY,
-    tos: 'Only self-hosted open-weights engines can be listed. Consumer AI subscriptions are never proxied or resold.',
+    tos: 'Cloudflare Workers AI Google Gemma (edge-native) and self-hosted open-weights engines can be listed. Consumer AI subscriptions are never proxied or resold.',
   }), { status: 200, headers: cors });
 }
 
@@ -186,6 +204,7 @@ export async function handleChatCompletions(
   }
   let body: {
     model?: string;
+    engine?: string;
     messages?: Array<{ role?: string; content?: string }>;
     max_tokens?: number;
     payment?: string;
@@ -199,6 +218,12 @@ export async function handleChatCompletions(
     return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON body' }), { status: 400, headers: cors });
   }
   const providers = await listProviders(env);
+  const wantsWorkersAi = isWorkersAiEngine(body.engine ?? '')
+    || isWorkersAiGemmaId(body.model ?? '')
+    || body.model === WORKERS_AI_ENGINE;
+  if (wantsWorkersAi) {
+    return handleWorkersAiChatCompletions(request, env, cors, body, options);
+  }
   const provider = body.model ? parseModelSelector(body.model, providers) : providers[0];
   if (!provider) {
     return new Response(JSON.stringify({ ok: false, error: 'Unknown or unregistered self-hosted model' }), { status: 404, headers: cors });
@@ -282,3 +307,121 @@ async function tryForwardToHost(
   }
 }
 
+
+async function handleWorkersAiChatCompletions(
+  request: Request,
+  env: Env,
+  cors: Headers,
+  body: {
+    model?: string;
+    messages?: Array<{ role?: string; content?: string }>;
+    max_tokens?: number;
+    payment?: string;
+    xPayment?: string;
+    agentCapId?: string;
+    dryRun?: boolean;
+  },
+  options: { now?: number; fetchImpl?: typeof fetch },
+): Promise<Response> {
+  const modelId = isWorkersAiGemmaId(body.model ?? '') ? body.model! : DEFAULT_WORKERS_AI_GEMMA;
+  const catalog = workersAiGemmaModel(modelId);
+  if (!catalog || catalog.status === 'deprecated') {
+    return new Response(JSON.stringify({
+      ok: false,
+      error: catalog
+        ? `${modelId} was deprecated on ${catalog.deprecatedOn} and is not routed.`
+        : `Unknown Cloudflare Workers AI Gemma model '${body.model}'.`,
+    }), { status: 410, headers: cors });
+  }
+  const amountUnits = quoteCompletionUnits({
+    priceUsdcPer1kUnits: parseUsdcAmountToUnits(catalog.priceUsdcPer1kTokens) ?? MIN_USDC_BASE_UNITS,
+    minChargeUsdcUnits: MIN_USDC_BASE_UNITS,
+    maxTokens: body.max_tokens,
+  });
+  const payTo = merchantFor(env);
+  if (!isSuiAddress(payTo)) {
+    return new Response(JSON.stringify({ ok: false, error: 'Worker payout address is not a Sui address' }), { status: 400, headers: cors });
+  }
+  const settled = await settleX402({
+    request,
+    env,
+    resource: '/api/v1/chat/completions',
+    network: 'sui:mainnet',
+    payTo,
+    amountUnits,
+    description: `Cloudflare Workers AI (${modelId}) paid in zero-fee Sui USDC`,
+    now: options.now,
+    body: { payment: body.payment, xPayment: body.xPayment, agentCapId: body.agentCapId },
+  });
+  if (settled.status === 402) return x402ChallengeResponse(settled.challenge, cors);
+  if (settled.status === 400) {
+    return new Response(JSON.stringify({ ok: false, error: settled.error, reason: settled.reason }), { status: 400, headers: cors });
+  }
+
+  const prompt = (body.messages ?? []).map((m) => `${m.role ?? 'user'}: ${m.content ?? ''}`).join('\n');
+  let completion: Record<string, unknown> = dryRunChatCompletion({
+    model: modelId,
+    provider: {
+      id: 'cloudflare-workers-ai',
+      model: modelId,
+      engine: 'ollama',
+      endpointUrl: 'https://workers.ai',
+      payoutAddress: payTo,
+      priceUsdcPer1kUnits: (parseUsdcAmountToUnits(catalog.priceUsdcPer1kTokens) ?? MIN_USDC_BASE_UNITS).toString(),
+      minChargeUsdcUnits: MIN_USDC_BASE_UNITS.toString(),
+      network: 'sui:mainnet',
+      attestedSelfHosted: true,
+    } as unknown as RegisteredModelProvider,
+    promptTokens: Math.max(1, Math.ceil(prompt.length / 4)),
+    completion: `Dry-run Cloudflare Workers AI completion from ${modelId}. Payment of ${settled.response.amount} USDC units settled via 0x2::balance::send_funds.`,
+    paidUsdcUnits: settled.response.amount,
+  });
+
+  if (body.dryRun !== true && env.AI) {
+    try {
+      const result = await env.AI.run(modelId, {
+        messages: (body.messages ?? []).map((m) => ({ role: m.role ?? 'user', content: m.content ?? '' })),
+        max_tokens: body.max_tokens,
+      });
+      const text = extractWorkersAiText(result);
+      if (text) {
+        completion = {
+          id: `cf-${Date.now().toString(36)}`,
+          object: 'chat.completion',
+          created: Math.floor((options.now ?? Date.now()) / 1000),
+          model: modelId,
+          engine: WORKERS_AI_ENGINE,
+          choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+        };
+      }
+    } catch (error) {
+      completion = {
+        ...completion,
+        engine: WORKERS_AI_ENGINE,
+        warning: error instanceof Error ? error.message : 'Workers AI run failed; returning dry-run text.',
+      };
+    }
+  } else if (body.dryRun !== true && !env.AI) {
+    completion = {
+      ...completion,
+      engine: WORKERS_AI_ENGINE,
+      warning: 'Workers AI binding is not attached on this Worker. Quote and settlement still work; inference needs the AI binding permission.',
+    };
+  }
+
+  return x402PaidResponse({ ...completion, payment: settled.response, engine: WORKERS_AI_ENGINE, workersAi: Boolean(env.AI) }, settled.response, cors);
+}
+
+function extractWorkersAiText(result: unknown): string | null {
+  if (!result) return null;
+  if (typeof result === 'string') return result;
+  if (typeof result === 'object') {
+    const rec = result as Record<string, unknown>;
+    if (typeof rec.response === 'string') return rec.response;
+    if (typeof rec.result === 'string') return rec.result;
+    const choices = rec.choices as Array<{ message?: { content?: string } }> | undefined;
+    const content = choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content;
+  }
+  return null;
+}

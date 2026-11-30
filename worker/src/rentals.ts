@@ -13,6 +13,9 @@ import {
   x402PaidResponse,
   type X402Env,
 } from './x402';
+import { loadLeasesFromDurableObject, persistLeaseInDurableObject, persistReceiptInDurableObject } from './edge-plane';
+import { recordX402Quote, recordX402Settlement } from './atlas-observability';
+import type { EdgeLeaseRecord } from './edge-store';
 
 const LEASE_PREFIX = 'rental:';
 const INDEX_PREFIX = 'rental:index:';
@@ -100,6 +103,7 @@ export async function handleInferenceQuote(request: Request, env: Env, cors: Hea
     return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON body' }), { status: 400, headers: cors });
   }
   const quote = quoteGoogleStrawman({ ...parseQuoteBody(body, merchantFor(env)), mode: 'inference' });
+  if (quote.ok) recordX402Quote();
   const status = quote.ok ? 200 : (quote.code === 'TOS' ? 403 : 400);
   return new Response(JSON.stringify({
     ...quote,
@@ -119,6 +123,7 @@ export async function handleRentalQuote(request: Request, env: Env, cors: Header
     return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON body' }), { status: 400, headers: cors });
   }
   const quote = quoteGoogleStrawman({ ...parseQuoteBody(body, merchantFor(env)), mode: 'rental' });
+  if (quote.ok) recordX402Quote();
   const status = quote.ok ? 200 : (quote.code === 'TOS' ? 403 : 400);
   return new Response(JSON.stringify({ ...quote, catalog: catalogGoogleStrawman() }), { status, headers: cors });
 }
@@ -188,22 +193,50 @@ export async function handleRentalLease(request: Request, env: Env, cors: Header
     ids.push(lease.id);
     await store.put(INDEX_PREFIX + lease.owner.toLowerCase(), JSON.stringify(ids));
   }
-  return x402PaidResponse({ ok: true, lease, autoSign: false, receipt: leaseReceipt(lease) }, settled.response, cors);
+  const edge = await persistLeaseInDurableObject(env, rentalToEdge(lease));
+  if (lease.paymentDigest) {
+    await persistReceiptInDurableObject(env, {
+      digest: lease.paymentDigest,
+      payer: lease.owner ?? '',
+      pay_to: lease.payTo,
+      amount_usdc: lease.amountUsdc,
+      resource: '/api/rentals/lease',
+      created_at: now,
+    });
+  }
+  recordX402Settlement();
+  return x402PaidResponse({
+    ok: true,
+    lease,
+    autoSign: false,
+    receipt: leaseReceipt(lease),
+    durableObject: edge.persisted,
+    alarm: edge.alarm ?? null,
+  }, settled.response, cors);
 }
 
 export async function handleRentalList(request: Request, env: Env, cors: Headers, now = Date.now()): Promise<Response> {
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const owner = url.searchParams.get('owner');
+  const fromDo = await loadLeasesFromDurableObject(env, { id: id ?? undefined, owner: owner ?? undefined });
+  if (id && fromDo?.lease) {
+    const lease = edgeToRental(fromDo.lease, now);
+    if (lease) return new Response(JSON.stringify({ ok: true, lease, receipt: leaseReceipt(lease), durableObject: true }), { status: 200, headers: cors });
+  }
   const store = rentalStore(env);
   if (id) {
     const raw = await store.get(LEASE_PREFIX + id);
     if (!raw) return new Response(JSON.stringify({ ok: false, error: 'Lease not found.' }), { status: 404, headers: cors });
     const lease = refreshLease(JSON.parse(raw) as RentalLease, now);
-    return new Response(JSON.stringify({ ok: true, lease, receipt: leaseReceipt(lease) }), { status: 200, headers: cors });
+    return new Response(JSON.stringify({ ok: true, lease, receipt: leaseReceipt(lease), durableObject: false }), { status: 200, headers: cors });
   }
   if (!owner) {
     return new Response(JSON.stringify({ ok: false, error: 'Pass id or owner to list rental receipts.' }), { status: 400, headers: cors });
+  }
+  if (fromDo?.leases && fromDo.leases.length > 0) {
+    const leases = fromDo.leases.map((row) => edgeToRental(row, now)).filter((row): row is RentalLease => Boolean(row));
+    return new Response(JSON.stringify({ ok: true, leases, durableObject: true }), { status: 200, headers: cors });
   }
   const raw = await store.get(INDEX_PREFIX + owner.toLowerCase());
   const ids: string[] = raw ? (JSON.parse(raw) as string[]) : [];
@@ -213,7 +246,53 @@ export async function handleRentalList(request: Request, env: Env, cors: Headers
     if (!row) continue;
     leases.push(refreshLease(JSON.parse(row) as RentalLease, now));
   }
-  return new Response(JSON.stringify({ ok: true, leases }), { status: 200, headers: cors });
+  return new Response(JSON.stringify({ ok: true, leases, durableObject: false }), { status: 200, headers: cors });
+}
+
+export function rentalToEdge(lease: RentalLease): EdgeLeaseRecord {
+  return {
+    lease_id: lease.id,
+    payer: lease.owner ?? '',
+    model: lease.model,
+    tier: lease.duration,
+    amount_usdc: lease.amountUsdc,
+    digest: lease.paymentDigest ?? lease.digest ?? '',
+    status: lease.status,
+    created_at: lease.startsAt,
+    expires_at: lease.endsAt,
+    payload: JSON.stringify(lease),
+  };
+}
+
+export function edgeToRental(row: EdgeLeaseRecord, now: number): RentalLease | null {
+  if (row.payload) {
+    try {
+      return refreshLease(JSON.parse(row.payload) as RentalLease, now);
+    } catch {
+      /* fall through to reconstruct */
+    }
+  }
+  if (!row.lease_id) return null;
+  return refreshLease({
+    id: row.lease_id,
+    owner: row.payer || undefined,
+    mode: 'rental',
+    model: row.model,
+    target: 'local-gemma',
+    duration: (row.tier || '1h') as RentalLease['duration'],
+    durationMs: Math.max(0, row.expires_at - row.created_at),
+    amountUsdc: row.amount_usdc,
+    amountBaseUnits: '0',
+    payTo: '',
+    network: 'mainnet',
+    digest: row.digest || undefined,
+    paymentDigest: row.digest || undefined,
+    startsAt: row.created_at,
+    endsAt: row.expires_at,
+    status: row.status,
+    autoSign: false,
+    tos: '',
+  }, now);
 }
 
 function refreshLease(lease: RentalLease, now: number): RentalLease {

@@ -117,19 +117,19 @@ export function HostOpenModelCard({
       <p className="muted">
         Register a self-hosted open-weights endpoint (Ollama, vLLM, llama.cpp, SGLang, or a Nautilus TEE). Callers pay you in zero-fee Sui USDC via x402. Consumer apps such as Claude, ChatGPT, or Cursor cannot be registered — that would break their ToS.
       </p>
-      <div className="field"><label>Host id</label><input value={id} onChange={(e) => setId(e.target.value)} /></div>
-      <div className="field"><label>Model</label><input value={model} onChange={(e) => setModel(e.target.value)} /></div>
+      <div className="field"><label htmlFor="host-id">Host id</label><input id="host-id" name="host-id" value={id} onChange={(e) => setId(e.target.value)} /></div>
+      <div className="field"><label htmlFor="host-model">Model</label><input id="host-model" name="host-model" value={model} onChange={(e) => setModel(e.target.value)} /></div>
       <div className="field">
-        <label>Engine</label>
-        <select value={engine} onChange={(e) => setEngine(e.target.value as ModelEngine)}>
+        <label htmlFor="host-engine">Engine</label>
+        <select id="host-engine" name="host-engine" value={engine} onChange={(e) => setEngine(e.target.value as ModelEngine)}>
           {MODEL_ENGINES.map((item) => <option key={item} value={item}>{item}</option>)}
         </select>
       </div>
-      <div className="field"><label>HTTPS endpoint</label><input value={endpointUrl} onChange={(e) => setEndpointUrl(e.target.value)} placeholder="https://your-host.example/v1/chat/completions" /></div>
-      <div className="field"><label>Payout (Sui address or .eth / .sui)</label><input value={payoutAddress} onChange={(e) => setPayoutAddress(e.target.value)} /></div>
-      <div className="field"><label>USDC per 1k tokens (min 0.01 or a 0.01 batch)</label><input value={price} onChange={(e) => setPrice(e.target.value)} /></div>
-      <label className="chip">
-        <input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} />
+      <div className="field"><label htmlFor="host-endpoint">HTTPS endpoint</label><input id="host-endpoint" name="host-endpoint" value={endpointUrl} onChange={(e) => setEndpointUrl(e.target.value)} placeholder="https://your-host.example/v1/chat/completions" /></div>
+      <div className="field"><label htmlFor="host-payout">Payout (Sui address or .eth / .sui)</label><input id="host-payout" name="host-payout" value={payoutAddress} onChange={(e) => setPayoutAddress(e.target.value)} /></div>
+      <div className="field"><label htmlFor="host-price">USDC per 1k tokens (min 0.01 or a 0.01 batch)</label><input id="host-price" name="host-price" value={price} onChange={(e) => setPrice(e.target.value)} /></div>
+      <label className="chip" htmlFor="host-attested">
+        <input id="host-attested" name="host-attested" type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} />
         I attest this is my self-hosted open-weights endpoint
       </label>
       <button className="btn btn-primary btn-full" type="button" disabled={busy || !attested} onClick={() => void register()}>

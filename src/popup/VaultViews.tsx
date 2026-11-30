@@ -197,13 +197,13 @@ export function VaultPanel({
           Files are encrypted, stored on Walrus, and registered to you. Agents never see your WaaP key.
         </p>
         <div className="field">
-          <label>Quick note</label>
-          <input value={note} placeholder="Something only you should read" onChange={(e) => setNote(e.target.value)} />
+          <label htmlFor="vault-quick-note">Quick note</label>
+          <input id="vault-quick-note" name="vault-quick-note" value={note} placeholder="Something only you should read" onChange={(e) => setNote(e.target.value)} />
         </div>
         <button className="btn btn-primary btn-full" disabled={Boolean(busy) || !note.trim()} onClick={() => void uploadNote()}>
           {busy ?? 'Encrypt & store'}
         </button>
-        <input ref={fileRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onFile(f); e.target.value = ''; }} />
+        <input ref={fileRef} id="vault-file" name="vault-file" type="file" hidden aria-label="Upload a vault file" onChange={(e) => { const f = e.target.files?.[0]; if (f) void onFile(f); e.target.value = ''; }} />
         <button className="btn btn-secondary btn-full" disabled={Boolean(busy)} onClick={() => fileRef.current?.click()}>
           Upload a file
         </button>
@@ -378,8 +378,8 @@ export function AgentsPanel({
         <h2>New strawman agent</h2>
         <p className="muted">A disposable key with on-chain-style limits. Revoke in one click. It cannot use your WaaP or Ika keys.</p>
         <div className="field">
-          <label>Label</label>
-          <input value={label} onChange={(e) => setLabel(e.target.value)} />
+          <label htmlFor="agent-label">Label</label>
+          <input id="agent-label" name="agent-label" value={label} onChange={(e) => setLabel(e.target.value)} />
         </div>
         <div className="scope-grid">
           {SCOPE_OPTIONS.map((opt) => (
@@ -394,12 +394,12 @@ export function AgentsPanel({
           ))}
         </div>
         <div className="field">
-          <label>USDC spending cap (0 = none)</label>
-          <input inputMode="decimal" value={usdcCap} onChange={(e) => setUsdcCap(e.target.value)} />
+          <label htmlFor="agent-usdc-cap">USDC spending cap (0 = none)</label>
+          <input id="agent-usdc-cap" name="agent-usdc-cap" inputMode="decimal" value={usdcCap} onChange={(e) => setUsdcCap(e.target.value)} />
         </div>
         <div className="field">
-          <label>Expires in days</label>
-          <input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+          <label htmlFor="agent-expires-days">Expires in days</label>
+          <input id="agent-expires-days" name="agent-expires-days" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
         </div>
         <button className="btn btn-primary btn-full" disabled={Boolean(busy)} onClick={() => void mint()}>
           {busy ?? 'Create agent'}
@@ -426,8 +426,8 @@ export function AgentsPanel({
         <h2>Swarm</h2>
         <p className="muted">Fan out an address lookup and a tank quote across your scoped strawman agents. Results can be pinned to Walrus and, when a Nautilus enclave key is configured, attested.</p>
         <div className="field">
-          <label>Address for value lookup</label>
-          <input value={swarmInput} placeholder="0xd8dA… or a Solana pubkey" onChange={(e) => setSwarmInput(e.target.value)} />
+          <label htmlFor="swarm-lookup-input">Address for value lookup</label>
+          <input id="swarm-lookup-input" name="swarm-lookup-input" value={swarmInput} placeholder="0xd8dA… or a Solana pubkey" onChange={(e) => setSwarmInput(e.target.value)} />
         </div>
         <button className="btn btn-primary btn-full" type="button" disabled={Boolean(busy)} onClick={() => void runSwarm()}>
           {busy ?? 'Run lookup swarm'}
@@ -562,8 +562,8 @@ export function MemoryPanel({
         ) : <p className="muted">No memory snapshots yet.</p>}
         {vault?.memory.contentHash ? <div className="mono">hash {shortId(vault.memory.contentHash)}</div> : null}
         <div className="field">
-          <label>Note for the agent</label>
-          <input value={note} placeholder="Remember this…" onChange={(e) => setNote(e.target.value)} />
+          <label htmlFor="agent-memory-note">Note for the agent</label>
+          <input id="agent-memory-note" name="agent-memory-note" value={note} placeholder="Remember this…" onChange={(e) => setNote(e.target.value)} />
         </div>
         <button className="btn btn-primary btn-full" disabled={Boolean(busy)} onClick={() => void run('append_note')}>
           {busy ?? 'Append to memory'}

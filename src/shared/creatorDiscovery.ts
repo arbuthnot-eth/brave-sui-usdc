@@ -133,3 +133,22 @@ export function isSafeCreatorDiscovery(discovery: CreatorDiscovery): boolean {
   if (discovery.nameGuard && discovery.nameGuard.status === 'rejected') return false;
   return looksLikeRecipientInput(discovery.recipientInput);
 }
+
+
+/** Prefer a real http(s) tab over an extension popup/side-panel window. */
+export function pickActiveHttpTab<T extends { id?: number; url?: string }>(
+  tabs: Array<T | undefined | null>,
+): T | undefined {
+  return tabs.find((tab): tab is T => Boolean(tab && tab.id != null && tab.url && /^https?:/i.test(tab.url)));
+}
+
+export function creatorDiscoveryFromSnapshot(input: {
+  html?: string;
+  url?: string;
+  title?: string;
+}): CreatorDiscovery | null {
+  const discovered = discoverCreatorFromHtml(input.html ?? '', { pageUrl: input.url });
+  if (!discovered || !isSafeCreatorDiscovery(discovered)) return null;
+  if (input.title && !discovered.title) return { ...discovered, title: input.title };
+  return discovered;
+}

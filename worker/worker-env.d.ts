@@ -22,5 +22,6 @@ interface Env {
   OPENROUTER_API_KEY?: string;
   STRAWMAN_AGENTS?: DurableObjectNamespace;
   X402_PAY_TO?: string;
+  ATLAS_DISABLED_FLAGS?: string;
 }
 

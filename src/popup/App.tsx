@@ -533,7 +533,7 @@ export function App({ mode }: { mode: Mode }) {
       <div className="app" data-mode={mode}>
         <div className="topbar">
           <div className="brand"><span className="logo">$</span> Sui USDC</div>
-          <select className="network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
+          <select id="network-signed-out" name="network" className="network" aria-label="Network" value={network} onChange={(e) => void changeNetwork(e.target.value as SuiNetwork)}>
             <option value="mainnet">Mainnet</option>
             <option value="testnet">Testnet</option>
           </select>
@@ -544,10 +544,13 @@ export function App({ mode }: { mode: Mode }) {
         </div>
         <div className="card">
           <div className="field">
-            <label>Auth bridge URL (Cloudflare Worker or local wrangler)</label>
+            <label htmlFor="atlas-url">Atlas URL (Cloudflare Edge Plane or local wrangler)</label>
             <input
+              id="atlas-url"
+              name="atlas-url"
               value={bridgeUrl}
               placeholder="https://sui-usdc-worker.brandon-arbuthnot.workers.dev"
+              autoComplete="url"
               onChange={(e) => setBridgeUrl(e.target.value)}
             />
             <span className="muted">Passkeys and Wallet Standard need this HTTPS origin. Use http://localhost:8787 for local wrangler.</span>
@@ -778,8 +781,10 @@ export function App({ mode }: { mode: Mode }) {
               </div>
             ) : null}
             <div className="field ens-link-field">
-              <label>ENS name</label>
+              <label htmlFor="tank-ens-name">ENS name</label>
               <input
+                id="tank-ens-name"
+                name="tank-ens-name"
                 defaultValue={session?.ensName ?? session?.account?.ensName ?? ''}
                 placeholder="name.eth (optional)"
                 key={session?.ensName ?? session?.account?.ensName ?? 'ens'}
@@ -839,8 +844,10 @@ export function App({ mode }: { mode: Mode }) {
               <p className="muted">No tank configured yet. Set a monthly USDC cap to cover gas and IKA presigns.</p>
             )}
             <div className="field">
-              <label>Monthly USDC budget</label>
+              <label htmlFor="tank-monthly-budget">Monthly USDC budget</label>
               <input
+                id="tank-monthly-budget"
+                name="tank-monthly-budget"
                 inputMode="decimal"
                 value={tankBudget}
                 onChange={(e) => setTankBudget(e.target.value)}
@@ -934,7 +941,7 @@ export function App({ mode }: { mode: Mode }) {
                   <div className="confirm-row">
                     <span className="confirm-label">Firewall</span>
                     <span>
-                      <span className={`safety-badge ${firewallBadge(confirmFirewall).kind}`}>
+                      <span className={`safety-badge ${firewallBadge(confirmFirewall).kind}${confirmFirewall.decision === 'require-step-up' ? ' step-up' : ''}`}>
                         {firewallBadge(confirmFirewall).label}
                       </span>
                       {confirmFirewall.decision === 'require-step-up' ? (
@@ -957,8 +964,11 @@ export function App({ mode }: { mode: Mode }) {
             ) : (
               <>
             <div className="field">
-              <label>Recipient (Sui address, name.sui, or name.eth)</label>
+              <label htmlFor="send-recipient">Recipient (Sui address, name.sui, or name.eth)</label>
               <input
+                id="send-recipient"
+                name="send-recipient"
+                autoComplete="off"
                 value={recipient}
                 placeholder="0x…, alice.sui, or alice.eth"
                 onChange={(e) => { setRecipient(e.target.value); setResolved(null); setConfirmPreview(null); }}
@@ -975,8 +985,10 @@ export function App({ mode }: { mode: Mode }) {
               ) : null}
             </div>
             <div className="field">
-              <label>Amount</label>
+              <label htmlFor="send-amount">Amount</label>
               <input
+                id="send-amount"
+                name="send-amount"
                 inputMode="decimal"
                 value={amount}
                 placeholder="0.01"
@@ -989,11 +1001,11 @@ export function App({ mode }: { mode: Mode }) {
               <div className="fw-title">Local wallet firewall</div>
               <p className="muted">Caps stay on this device. Default is 50 USDC per transaction and 200 USDC per UTC day.</p>
               <div className="fw-grid">
-                <label>Per-tx cap
-                  <input value={firewall?.perTxCapUsdc ?? '50.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), perTxCapUsdc: e.target.value }))} />
+                <label htmlFor="fw-per-tx">Per-tx cap
+                  <input id="fw-per-tx" name="fw-per-tx" inputMode="decimal" autoComplete="off" value={firewall?.perTxCapUsdc ?? '50.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), perTxCapUsdc: e.target.value }))} />
                 </label>
-                <label>Daily cap
-                  <input value={firewall?.dailyCapUsdc ?? '200.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), dailyCapUsdc: e.target.value }))} />
+                <label htmlFor="fw-daily">Daily cap
+                  <input id="fw-daily" name="fw-daily" inputMode="decimal" autoComplete="off" value={firewall?.dailyCapUsdc ?? '200.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), dailyCapUsdc: e.target.value }))} />
                 </label>
               </div>
               <button type="button" className="ghost" onClick={() => { if (firewall) void saveStoredFirewall(firewall); setNotice('Firewall caps saved on this device.'); }}>Save caps</button>
@@ -1009,6 +1021,7 @@ export function App({ mode }: { mode: Mode }) {
               </>
             )}
           </div>
+          {!confirmPreview ? (
           <LookupCard
             value={lookupInput}
             onChange={setLookupInput}
@@ -1016,6 +1029,7 @@ export function App({ mode }: { mode: Mode }) {
             busy={lookupBusy}
             result={lookup}
           />
+          ) : null}
           {sendResult ? (
             <div className="success">
               Sent. <a href={sendResult.explorerUrl} target="_blank" rel="noreferrer">View on Suiscan</a>
@@ -1036,12 +1050,12 @@ export function App({ mode }: { mode: Mode }) {
           <h2>Create a Zero-Fee Pay Link</h2>
           <p className="muted">A portable payment request anyone can open. The official intent digest is computed only when the payer is known — we never invent a sender.</p>
           <div className="field">
-            <label>Amount (USDC)</label>
-            <input inputMode="decimal" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="1.00" />
+            <label htmlFor="pay-link-amount">Amount (USDC)</label>
+            <input id="pay-link-amount" name="pay-link-amount" inputMode="decimal" autoComplete="off" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="1.00" />
           </div>
           <div className="field">
-            <label>Memo (optional)</label>
-            <input value={payMemo} onChange={(e) => setPayMemo(e.target.value)} placeholder="Coffee" />
+            <label htmlFor="pay-link-memo">Memo (optional)</label>
+            <input id="pay-link-memo" name="pay-link-memo" autoComplete="off" value={payMemo} onChange={(e) => setPayMemo(e.target.value)} placeholder="Coffee" />
           </div>
           {(() => {
             const origin = (session?.bridgeUrl ?? bridgeUrl ?? getConfiguredBridgeUrl()).replace(/\/$/, '');
@@ -1151,8 +1165,11 @@ function LookupCard({
       <h2>Lookup</h2>
       <p className="muted">Paste any EVM, Sui, or Solana address — or a .eth / .sui name — to fetch the verified ENS username and its primary Solana address.</p>
       <div className="field">
-        <label>Address or name</label>
+        <label htmlFor="lookup-input">Address or name</label>
         <input
+          id="lookup-input"
+          name="lookup-input"
+          autoComplete="off"
           value={value}
           placeholder="0x…, Base58 Solana, name.eth, or name.sui"
           onChange={(e) => onChange(e.target.value)}

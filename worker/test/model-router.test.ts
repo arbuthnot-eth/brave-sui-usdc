@@ -46,13 +46,15 @@ describe('ToS-compliant x402 model hosting', () => {
     expect(created.status).toBe(201);
     const res = await worker.fetch(new Request('http://localhost:8787/api/v1/models'), env);
     expect(res.status).toBe(200);
-    const body = await res.json() as { object: string; data: Array<{ id: string; engine: string; selfHosted: boolean; payoutAddress: string }>; byoKey: { mode: string } };
+    const body = await res.json() as { object: string; data: Array<{ id: string; engine: string; selfHosted?: boolean; payoutAddress?: string }>; byoKey: { mode: string }; workersAi?: { engine: string } };
     expect(body.object).toBe('list');
-    expect(body.data[0]?.id).toBe('alice-vllm/llama-3.1-8b');
-    expect(body.data[0]?.engine).toBe('vllm');
-    expect(body.data[0]?.selfHosted).toBe(true);
-    expect(body.data[0]?.payoutAddress).toBe(payout);
+    expect(body.data.map((row) => row.id)).toContain('@cf/google/gemma-4-26b-a4b-it');
+    const hosted = body.data.find((row) => row.id === 'alice-vllm/llama-3.1-8b');
+    expect(hosted?.engine).toBe('vllm');
+    expect(hosted?.selfHosted).toBe(true);
+    expect(hosted?.payoutAddress).toBe(payout);
     expect(body.byoKey.mode).toBe('client-direct');
+    expect(body.workersAi?.engine).toBe('cloudflare-workers-ai');
   });
 
   it('returns 402 then settles a paid chat completion to the host payout address', async () => {

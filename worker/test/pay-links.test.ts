@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../src/index';
+import { payRecipientHtml, samePayRecipient } from '../src/public-pages';
 
 const env = {} as Env;
 
@@ -16,6 +17,13 @@ describe('creator demo, pay links, and WaaP pages', () => {
     expect(html).toContain('initWaaP');
   });
 
+  it('renders a 66-char address once and wraps long recipients', () => {
+    const addr = '0x0000000000000000000000000000000000000000000000000000000000000002';
+    expect(samePayRecipient(addr, addr.toUpperCase())).toBe(true);
+    expect(payRecipientHtml(addr, addr)).not.toContain(`<div class="mono">${addr}</div>`);
+    expect(payRecipientHtml('vitalik.eth', addr)).toContain(addr);
+  });
+
   it('serves a pay link without inventing a digest, and verifies when from is known', async () => {
     const res = await worker.fetch(
       new Request('https://sui-usdc-worker.test/pay?to=0x0000000000000000000000000000000000000000000000000000000000000002&amount=1.50&memo=Coffee'),
@@ -24,7 +32,10 @@ describe('creator demo, pay links, and WaaP pages', () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('1.50 USDC');
-    expect(html).toContain('Coffee');
+    expect(html).toContain('overflow-wrap:anywhere');
+    expect(html).toContain('word-break:break-all');
+    expect(html).toContain('Atlas');
+    expect(html).not.toContain('<div class="mono">0x0000000000000000000000000000000000000000000000000000000000000002</div>');
     expect(html).toContain('$0.00 Gas Sponsored');
     expect(html).toContain('Computed when the payer is known');
     expect(html).toContain('Sign in with WaaP');
@@ -92,5 +103,9 @@ describe('creator demo, pay links, and WaaP pages', () => {
     expect(body.payLinks).toBe(true);
     expect(body.walletFirewall).toBe(true);
     expect(body.waapOfficialSdk).toBe(true);
+    expect(body.name).toBe('Atlas');
+    expect(body.service).toBe('atlas');
+    expect(body.legacyService).toBe('sui-usdc-worker');
+    expect(body.cloudflareEdge).toBe(true);
   });
 });

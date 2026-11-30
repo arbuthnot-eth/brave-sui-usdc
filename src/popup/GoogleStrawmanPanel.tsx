@@ -9,6 +9,7 @@ import {
   type StrawmanTarget,
 } from '../shared/google-strawman';
 import { MODEL_ENGINES } from '../shared/model-router';
+import { DEFAULT_WORKERS_AI_GEMMA, WORKERS_AI_ENGINE, catalogWorkersAiGemma } from '../shared/workers-ai-gemma';
 import { firewallBadge, type StoredFirewall } from '../shared/walletFirewall';
 
 interface Props {
@@ -98,33 +99,49 @@ export function GoogleStrawmanPanel({
     <div className="card strawman-card">
       <h2>Pay for Inference / Rent Local (Google Strawman)</h2>
       <p className="muted">
-        Pay-per-inference against self-hosted Gemma, or lease a local/edge strawman slot, in zero-fee Circle USDC.
+        Pay-per-inference against self-hosted Gemma or Atlas (Cloudflare Workers AI), or lease a local/edge strawman slot, in zero-fee Circle USDC (iUSD rails).
         Official Gemini API keys stay on this device. Consumer Google subscriptions are never proxied.
       </p>
       <div className="fw-grid">
-        <label>Mode
-          <select value={mode} onChange={(e) => { setMode(e.target.value as 'inference' | 'rental'); setQuote(null); }}>
+        <label htmlFor="strawman-mode">Mode
+          <select id="strawman-mode" name="strawman-mode" value={mode} onChange={(e) => { setMode(e.target.value as 'inference' | 'rental'); setQuote(null); }}>
             <option value="inference">Pay-per-Inference</option>
             <option value="rental">Rent Local Slot</option>
           </select>
         </label>
-        <label>Target
-          <select value={target} onChange={(e) => { setTarget(e.target.value as StrawmanTarget); setQuote(null); }}>
+        <label htmlFor="strawman-target">Target
+          <select id="strawman-target" name="strawman-target" value={target} onChange={(e) => {
+              const next = e.target.value as StrawmanTarget;
+              setTarget(next);
+              setQuote(null);
+              if (next === 'cloudflare-workers-ai') {
+                setModel(DEFAULT_WORKERS_AI_GEMMA);
+                setEngine(WORKERS_AI_ENGINE);
+              } else if (next === 'local-gemma') {
+                setModel('gemma-3-12b-it');
+                setEngine('ollama');
+              }
+            }}>
             <option value="local-gemma">Local Google Gemma Strawman</option>
+            <option value="cloudflare-workers-ai">Atlas Edge — Cloudflare Workers AI Gemma</option>
             <option value="byo-gemini">BYO Official Gemini API Key (Local)</option>
           </select>
         </label>
       </div>
-      {target === 'local-gemma' ? (
+      {target === 'local-gemma' || target === 'cloudflare-workers-ai' ? (
         <div className="fw-grid">
-          <label>Model
-            <select value={model} onChange={(e) => { setModel(e.target.value); setQuote(null); }}>
-              {GOOGLE_STRAWMAN_MODELS.map((id) => <option key={id} value={id}>{id}</option>)}
+          <label htmlFor="strawman-model">Model
+            <select id="strawman-model" name="strawman-model" value={model} onChange={(e) => { setModel(e.target.value); setQuote(null); }}>
+              {target === 'cloudflare-workers-ai'
+                ? catalogWorkersAiGemma().map((item) => <option key={item.id} value={item.id}>{item.name}</option>)
+                : GOOGLE_STRAWMAN_MODELS.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
           </label>
-          <label>Engine
-            <select value={engine} onChange={(e) => { setEngine(e.target.value); setQuote(null); }}>
-              {MODEL_ENGINES.map((id) => <option key={id} value={id}>{id}</option>)}
+          <label htmlFor="strawman-engine">Engine
+            <select id="strawman-engine" name="strawman-engine" value={engine} onChange={(e) => { setEngine(e.target.value); setQuote(null); }} disabled={target === 'cloudflare-workers-ai'}>
+              {target === 'cloudflare-workers-ai'
+                ? <option value={WORKERS_AI_ENGINE}>{WORKERS_AI_ENGINE}</option>
+                : MODEL_ENGINES.map((id) => <option key={id} value={id}>{id}</option>)}
             </select>
           </label>
         </div>
@@ -145,10 +162,10 @@ export function GoogleStrawmanPanel({
             ))}
           </div>
         </div>
-      ) : target === 'local-gemma' ? (
+      ) : target === 'local-gemma' || target === 'cloudflare-workers-ai' ? (
         <div className="field">
-          <label>Max tokens</label>
-          <input inputMode="numeric" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
+          <label htmlFor="strawman-max-tokens">Max tokens</label>
+          <input id="strawman-max-tokens" name="strawman-max-tokens" inputMode="numeric" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
         </div>
       ) : (
         <p className="muted">The official Gemini key is never uploaded. Pay Google through AI Studio; this wallet does not collect a resale fee.</p>
@@ -162,7 +179,7 @@ export function GoogleStrawmanPanel({
           <span className="nautilus-badge">$0.00 Gas Sponsored</span>
           <span className="nautilus-badge">autoSign: false</span>
           {quote.firewall ? (
-            <span className={`safety-badge ${firewallBadge(quote.firewall).kind}`}>{firewallBadge(quote.firewall).label}</span>
+            <span className={`safety-badge ${firewallBadge(quote.firewall).kind}${quote.firewall.decision === 'require-step-up' ? ' step-up' : ''}`}>{firewallBadge(quote.firewall).label}</span>
           ) : null}
           {quote.digest ? <p className="muted mono">Digest {quote.digest}</p> : <p className="muted">Intent digest is computed with your payer address included.</p>}
           {quote.note ? <p className="muted">{quote.note}</p> : null}

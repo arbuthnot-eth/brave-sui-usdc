@@ -105,11 +105,31 @@ describe('Google Strawman ToS + quotes', () => {
 
   it('lists the Gemma catalog for interviewers and MCP clients', () => {
     const catalog = catalogGoogleStrawman();
-    expect(catalog.map((row) => row.model)).toEqual([
+    const models = catalog.map((row) => row.model);
+    expect(models.slice(0, 4)).toEqual([
       'gemma-3-27b-it',
       'gemma-3-12b-it',
       'gemma-3-4b-it',
       'gemma-2-27b-it',
     ]);
+    expect(models).toContain('@cf/google/gemma-4-26b-a4b-it');
+    expect(models).toContain('@cf/aisingapore/gemma-sea-lion-v4-27b-it');
+  });
+
+
+  it('quotes Cloudflare Workers AI Google Gemma on the Atlas edge plane', () => {
+    const quote = quoteGoogleStrawman({
+      mode: 'inference',
+      target: 'cloudflare-workers-ai',
+      model: '@cf/google/gemma-4-26b-a4b-it',
+      engine: 'cloudflare-workers-ai',
+      maxTokens: 1024,
+      payTo,
+    });
+    expect(quote.ok).toBe(true);
+    if (!quote.ok) return;
+    expect(quote.billable).toBe(true);
+    expect(quote.engine).toBe('cloudflare-workers-ai');
+    expect(quote.autoSign).toBe(false);
   });
 });

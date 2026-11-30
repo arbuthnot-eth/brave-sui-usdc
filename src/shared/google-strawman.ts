@@ -19,6 +19,16 @@ import {
   parseUsdcAmountToUnits,
   type ModelEngine,
 } from './model-router';
+import {
+  DEFAULT_WORKERS_AI_GEMMA,
+  WORKERS_AI_ENGINE,
+  WORKERS_AI_TARGET,
+  catalogWorkersAiGemma,
+  isWorkersAiEngine,
+  isWorkersAiGemmaId,
+  workersAiGemmaModel,
+  type WorkersAiEngine,
+} from './workers-ai-gemma';
 import { inspectGaslessUsdcTx, type InspectPreview } from './tx-inspect';
 import { formatUsdcAmount, parseUsdc } from './usdc';
 import {
@@ -41,7 +51,7 @@ export type GoogleStrawmanModel = (typeof GOOGLE_STRAWMAN_MODELS)[number] | 'cus
 export const RENTAL_DURATIONS = ['15m', '1h', '4h'] as const;
 export type RentalDuration = (typeof RENTAL_DURATIONS)[number];
 
-export const STRAWMAN_TARGETS = ['local-gemma', 'byo-gemini'] as const;
+export const STRAWMAN_TARGETS = ['local-gemma', 'byo-gemini', 'cloudflare-workers-ai'] as const;
 export type StrawmanTarget = (typeof STRAWMAN_TARGETS)[number];
 
 /** USDC per 1k tokens for the built-in local Gemma catalog. */
@@ -102,7 +112,7 @@ export type StrawmanQuote =
       mode: 'inference' | 'rental';
       target: StrawmanTarget;
       model: string;
-      engine?: ModelEngine;
+      engine?: ModelEngine | WorkersAiEngine;
       billable: boolean;
       amountUsdc: string;
       amountBaseUnits: string;
@@ -195,11 +205,11 @@ export function rejectConsumerGoogleProxy(input: {
     }
   }
   const engine = (input.engine ?? '').trim();
-  if (engine && !isModelEngine(engine) && engine !== 'byo-gemini' && engine !== 'official-gemini') {
+  if (engine && !isModelEngine(engine) && !isWorkersAiEngine(engine) && engine !== 'byo-gemini' && engine !== 'official-gemini') {
     return {
       ok: false,
       code: 'TOS',
-      error: `Engine '${engine}' is not a self-hosted open-weights engine. Allowed: ${MODEL_ENGINES.join(', ')}, or BYO official Gemini (personal, local only).`,
+      error: `Engine '${engine}' is not a self-hosted open-weights engine or Cloudflare Workers AI. Allowed: ${MODEL_ENGINES.join(', ')}, ${WORKERS_AI_ENGINE}, or BYO official Gemini (personal, local only).`,
     };
   }
   return { ok: true };
@@ -244,15 +254,21 @@ export function quoteGoogleStrawman(input: StrawmanQuoteRequest): StrawmanQuote 
   const tos = rejectConsumerGoogleProxy(input);
   if (!tos.ok) return tos;
 
-  const targetRaw = (input.target ?? 'local-gemma').trim();
+  const targetRaw = (input.target ?? (isWorkersAiEngine(input.engine ?? '') ? WORKERS_AI_TARGET : 'local-gemma')).trim();
   if (!isStrawmanTarget(targetRaw)) {
-    return { ok: false, error: 'Target must be local-gemma or byo-gemini.', code: 'INVALID_ARGUMENT' };
+    return { ok: false, error: 'Target must be local-gemma, byo-gemini, or cloudflare-workers-ai.', code: 'INVALID_ARGUMENT' };
   }
   const mode = input.mode;
   const network = networkToSui(input.network);
-  const model = (input.model ?? (mode === 'inference' ? 'gemma-3-12b-it' : 'gemma-3-4b-it')).trim();
+  const defaultModel = targetRaw === WORKERS_AI_TARGET
+    ? DEFAULT_WORKERS_AI_GEMMA
+    : (mode === 'inference' ? 'gemma-3-12b-it' : 'gemma-3-4b-it');
+  const model = (input.model ?? defaultModel).trim();
   if (targetRaw === 'local-gemma' && !isGoogleStrawmanModel(model) && !model) {
     return { ok: false, error: 'A Gemma model id is required.', code: 'INVALID_ARGUMENT' };
+  }
+  if (targetRaw === WORKERS_AI_TARGET && !isWorkersAiGemmaId(model)) {
+    return { ok: false, error: `Unknown Cloudflare Workers AI Gemma model '${model}'.`, code: 'INVALID_ARGUMENT' };
   }
 
   const tosNote = 'Self-hosted open-weights Gemma may be paid in zero-fee Sui USDC. Official Gemini API keys are personal-use only and are never stored or proxied. Consumer Google subscriptions are rejected.';
@@ -278,23 +294,34 @@ export function quoteGoogleStrawman(input: StrawmanQuoteRequest): StrawmanQuote 
 
   const payTo = (input.payTo ?? DEFAULT_X402_PAY_TO).trim();
   if (mode === 'inference') {
-    const engineRaw = (input.engine ?? 'ollama').trim();
-    if (!isModelEngine(engineRaw)) {
+    const defaultEngine = targetRaw === WORKERS_AI_TARGET ? WORKERS_AI_ENGINE : 'ollama';
+    const engineRaw = (input.engine ?? defaultEngine).trim();
+    if (targetRaw === WORKERS_AI_TARGET) {
+      if (engineRaw && !isWorkersAiEngine(engineRaw)) {
+        return { ok: false, error: `engine must be ${WORKERS_AI_ENGINE} for the Cloudflare Edge Plane.`, code: 'INVALID_ARGUMENT' };
+      }
+    } else if (!isModelEngine(engineRaw)) {
       return { ok: false, error: `engine must be one of: ${MODEL_ENGINES.join(', ')}`, code: 'INVALID_ARGUMENT' };
     }
-    const per1k = parseUsdcAmountToUnits(GEMMA_PRICE_PER_1K_USDC[model] ?? GEMMA_PRICE_PER_1K_USDC.custom) ?? MIN_USDC_BASE_UNITS;
+    const workersPrice = workersAiGemmaModel(model)?.priceUsdcPer1kTokens;
+    const per1k = parseUsdcAmountToUnits(
+      targetRaw === WORKERS_AI_TARGET
+        ? (workersPrice ?? '0.01')
+        : (GEMMA_PRICE_PER_1K_USDC[model] ?? GEMMA_PRICE_PER_1K_USDC.custom),
+    ) ?? MIN_USDC_BASE_UNITS;
     const units = quoteCompletionUnits({
       priceUsdcPer1kUnits: per1k,
       minChargeUsdcUnits: MIN_USDC_BASE_UNITS,
       maxTokens: input.maxTokens,
     });
     const amountUsdc = formatUsdcAmount(units).replace(/ USDC$/, '');
+    const engine = (isWorkersAiEngine(engineRaw) || isModelEngine(engineRaw) ? engineRaw : 'ollama');
     return attachInspectAndFirewall({
       ok: true,
       mode,
       target: targetRaw,
       model,
-      engine: engineRaw,
+      engine,
       billable: true,
       amountUsdc,
       amountBaseUnits: units.toString(),
@@ -304,7 +331,9 @@ export function quoteGoogleStrawman(input: StrawmanQuoteRequest): StrawmanQuote 
       tos: tosNote,
       resource: '/api/v1/chat/completions',
       maxTokens: Math.max(1, Math.floor(input.maxTokens ?? 1_024)),
-      note: 'Pay-per-inference against a self-hosted Google Gemma strawman. Nothing is signed until you approve the confirmation sheet.',
+      note: targetRaw === WORKERS_AI_TARGET
+        ? 'Pay-per-inference against Cloudflare Workers AI Google Gemma at the edge. Settled in zero-fee Sui USDC. Nothing is signed until you approve the confirmation sheet.'
+        : 'Pay-per-inference against a self-hosted Google Gemma strawman. Nothing is signed until you approve the confirmation sheet.',
     }, input);
   }
 
@@ -313,7 +342,11 @@ export function quoteGoogleStrawman(input: StrawmanQuoteRequest): StrawmanQuote 
     return { ok: false, error: 'Duration must be 15m, 1h, or 4h.', code: 'INVALID_ARGUMENT' };
   }
   const units = parseUsdc(RENTAL_PRICE_USDC[duration]);
-  const engine = targetRaw === 'byo-gemini' ? undefined : ((isModelEngine(input.engine ?? 'ollama') ? input.engine : 'ollama') as ModelEngine);
+  const engine = targetRaw === 'byo-gemini'
+    ? undefined
+    : targetRaw === WORKERS_AI_TARGET
+      ? WORKERS_AI_ENGINE
+      : ((isModelEngine(input.engine ?? 'ollama') ? input.engine : 'ollama') as ModelEngine);
   return attachInspectAndFirewall({
     ok: true,
     mode: 'rental',
@@ -332,22 +365,40 @@ export function quoteGoogleStrawman(input: StrawmanQuoteRequest): StrawmanQuote 
     durationMs: RENTAL_DURATION_MS[duration],
     note: targetRaw === 'byo-gemini'
       ? 'This lease reserves a StrawmanAgentDO slot you can attach your official Gemini API key to locally. The key is never sent to the Worker. You are renting compute/state, not a Gemini subscription.'
-      : 'This lease reserves a dedicated local/edge Google Strawman slot (self-hosted Gemma or a StrawmanAgentDO backed by local Gemma) for the selected duration.',
+      : targetRaw === WORKERS_AI_TARGET
+        ? 'This lease reserves a Cloudflare Workers AI Google Gemma edge slot (StrawmanAgentDO SQLite + alarm) for the selected duration. Inference runs at the nearest colo when the AI binding is present.'
+        : 'This lease reserves a dedicated local/edge Google Strawman slot (self-hosted Gemma or a StrawmanAgentDO backed by local Gemma) for the selected duration.',
   }, input);
 }
 
 export function catalogGoogleStrawman(): Array<{
   model: string;
-  family: 'gemma-3' | 'gemma-2';
-  engines: readonly ModelEngine[];
+  family: string;
+  engines: readonly string[];
   priceUsdcPer1kTokens: string;
   rental: typeof RENTAL_PRICE_USDC;
+  target?: string;
+  status?: string;
+  docs?: string;
 }> {
-  return GOOGLE_STRAWMAN_MODELS.map((model) => ({
+  const local = GOOGLE_STRAWMAN_MODELS.map((model) => ({
     model,
-    family: model.startsWith('gemma-3') ? 'gemma-3' as const : 'gemma-2' as const,
-    engines: MODEL_ENGINES,
+    family: model.startsWith('gemma-3') ? 'gemma-3' : 'gemma-2',
+    engines: MODEL_ENGINES as readonly string[],
     priceUsdcPer1kTokens: GEMMA_PRICE_PER_1K_USDC[model],
     rental: RENTAL_PRICE_USDC,
+    target: 'local-gemma' as const,
+    status: 'current',
   }));
+  const edge = catalogWorkersAiGemma().map((model) => ({
+    model: model.id,
+    family: model.family,
+    engines: [WORKERS_AI_ENGINE] as readonly string[],
+    priceUsdcPer1kTokens: model.priceUsdcPer1kTokens,
+    rental: RENTAL_PRICE_USDC,
+    target: WORKERS_AI_TARGET,
+    status: model.status,
+    docs: model.docs,
+  }));
+  return [...local, ...edge];
 }

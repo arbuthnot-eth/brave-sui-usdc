@@ -41,7 +41,7 @@ interface ChatLine {
 const BACKEND_OPTIONS: Array<{ id: AiBackend; label: string }> = [
   { id: 'local-retrieval', label: 'Offline Local' },
   { id: 'local-ollama', label: 'Local Gemma/Ollama' },
-  { id: 'worker-ai', label: 'Cloudflare Agent' },
+  { id: 'worker-ai', label: 'Atlas Edge Plane' },
 ];
 
 function workerOrigin(bridgeUrl?: string): string {
@@ -55,9 +55,20 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, fire
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [lines, setLines] = useState<ChatLine[]>([]);
+  const [edgeStatus, setEdgeStatus] = useState<{ colo?: string; durableObjects?: boolean; workersAi?: boolean; name?: string; service?: string } | null>(null);
   const [context, setContext] = useState<LocalAiContext>({ owner, network, tank, aliases });
 
   const privacy = useMemo(() => privacyModeFor(backend), [backend]);
+
+  useEffect(() => {
+    if (backend !== 'worker-ai') return;
+    let cancelled = false;
+    void fetch(`${workerOrigin(bridgeUrl)}/api/cf/edge-status`)
+      .then((res) => res.ok ? res.json() : null)
+      .then((body) => { if (!cancelled && body) setEdgeStatus(body); })
+      .catch(() => { /* badge is optional when Atlas is offline */ });
+    return () => { cancelled = true; };
+  }, [backend, bridgeUrl]);
 
   const refreshContext = useCallback(async () => {
     const vault = await loadVaultState(owner, network);
@@ -155,23 +166,32 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, fire
       </div>
 
       <div className="ask-ai-controls">
-        <label>
+        <label htmlFor="ask-ai-backend">
           Backend
-          <select value={backend} onChange={(e) => setBackend(e.target.value as AiBackend)}>
+          <select id="ask-ai-backend" name="ask-ai-backend" value={backend} onChange={(e) => setBackend(e.target.value as AiBackend)}>
             {BACKEND_OPTIONS.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
           </select>
         </label>
         {backend === 'local-ollama' || backend === 'local-openai' ? (
-          <label>
+          <label htmlFor="ask-ai-inference-url">
             Local inference URL
-            <input value={inferenceUrl} onChange={(e) => setInferenceUrl(e.target.value)} placeholder="http://127.0.0.1:11434" />
+            <input id="ask-ai-inference-url" name="ask-ai-inference-url" value={inferenceUrl} onChange={(e) => setInferenceUrl(e.target.value)} placeholder="http://127.0.0.1:11434" />
           </label>
         ) : null}
         {backend === 'worker-ai' ? (
-          <label className="chip">
-            <input type="checkbox" checked={shareVault} onChange={(e) => setShareVault(e.target.checked)} />
+          <label className="chip" htmlFor="ask-ai-share-vault">
+            <input id="ask-ai-share-vault" name="ask-ai-share-vault" type="checkbox" checked={shareVault} onChange={(e) => setShareVault(e.target.checked)} />
             Share vault context with the Worker
           </label>
+        ) : null}
+        
+        {backend === 'worker-ai' ? (
+          <p className="edge-badge" aria-live="polite">
+            <b>{edgeStatus?.name || 'Atlas'}</b>
+            <span>colo {edgeStatus?.colo || 'local'}</span>
+            <span>{edgeStatus?.durableObjects ? 'SQLite DO' : 'KV fallback'}</span>
+            <span>{edgeStatus?.workersAi ? 'Workers AI' : 'AI binding pending'}</span>
+          </p>
         ) : null}
       </div>
 
@@ -219,6 +239,9 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, fire
         }}
       >
         <input
+          id="ask-ai-input"
+          name="ask-ai-input"
+          aria-label="Ask Atlas or local AI"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Ask about your vault, tank, aliases, or an x402 paywall"

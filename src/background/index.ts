@@ -20,6 +20,7 @@ import {
 import { handleEnsWalletRequest } from '../shared/alias-profile';
 import { loadStoredSession, saveStoredSession, toWalletSession } from '../shared/session';
 import { fetchUsdcBalance } from '../shared/wallet-ops';
+import { creatorDiscoveryFromSnapshot, pickActiveHttpTab, type CreatorDiscovery } from '../shared/creatorDiscovery';
 
 const OFFSCREEN_REASON = 'IFRAME_SCRIPTING' as chrome.offscreen.Reason;
 const BRIDGE_URL_KEY = 'sui-usdc:bridgeUrl';
@@ -690,22 +691,71 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
     case 'DAPP_DISCONNECT':
       return { ok: true };
     case 'GET_CREATOR_DISCOVERY': {
-      const tabId = sender?.tab?.id
-        ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
-      if (tabId == null) return null;
-      try {
-        const response = await chrome.tabs.sendMessage(tabId, { type: 'GET_CREATOR_DISCOVERY' }) as ExtResponse;
-        if (!response?.ok) return null;
-        return response.data ?? null;
-      } catch {
-        return null;
-      }
+      return discoverCreatorForActiveTab(sender);
     }
     case 'PING':
       return { ready: true, bridge: Boolean(await runtimeBridgeUrl()), bridgeConnected: Boolean(bridgePort) };
     default:
       throw new Error(`Unsupported request: ${(request as ExtRequest).type}`);
   }
+}
+
+
+async function discoverCreatorForActiveTab(sender?: chrome.runtime.MessageSender): Promise<CreatorDiscovery | null> {
+  const lastFocused = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const current = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = pickActiveHttpTab([
+    sender?.tab,
+    ...lastFocused,
+    ...current,
+  ]);
+  const tabId = tab?.id ?? sender?.tab?.id;
+  if (tabId == null) return null;
+
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { type: 'GET_CREATOR_DISCOVERY' }) as ExtResponse;
+    if (response?.ok && response.data) return response.data as CreatorDiscovery;
+  } catch {
+    /* content script may be missing; fall through */
+  }
+
+  if (chrome.scripting?.executeScript) {
+    try {
+      const [injected] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => ({
+          html: document.documentElement?.outerHTML ?? '',
+          url: location.href,
+          title: document.title,
+        }),
+      });
+      const snapshot = injected?.result as { html?: string; url?: string; title?: string } | undefined;
+      const fromDom = creatorDiscoveryFromSnapshot(snapshot ?? {});
+      if (fromDom) return fromDom;
+    } catch {
+      /* executeScript may be blocked on this origin */
+    }
+  }
+
+  const pageUrl = tab?.url;
+  if (pageUrl && /^https?:/i.test(pageUrl)) {
+    try {
+      const settings = await chrome.storage.local.get(['authBridgeUrl', 'sui-usdc:bridgeUrl']);
+      const raw = (settings.authBridgeUrl || settings['sui-usdc:bridgeUrl'] || getBridgeUrl()) as string;
+      const origin = String(raw).replace(/\/+$/, '');
+      if (origin.startsWith('http')) {
+        const discoverUrl = `${origin}/api/creator/discover?url=${encodeURIComponent(pageUrl)}`;
+        const res = await fetch(discoverUrl);
+        if (res.ok) {
+          const body = await res.json() as { ok?: boolean; discovery?: CreatorDiscovery };
+          if (body.ok && body.discovery) return body.discovery;
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 chrome.runtime.onMessage.addListener((message: ExtRequest, sender, sendResponse) => {

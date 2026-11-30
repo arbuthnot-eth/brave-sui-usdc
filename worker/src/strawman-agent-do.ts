@@ -13,6 +13,7 @@
 
 import { getPublicTank } from './gas-tank';
 import { runAiChat } from './ai-chat';
+import { doSql, edgeStoreFromSql, handleEdgeDoRequest, scheduleEdgeAlarm } from './edge-plane';
 
 export const STRAWMAN_DO_CLASS = 'StrawmanAgentDO';
 export const STRAWMAN_DO_BINDING = 'STRAWMAN_AGENTS';
@@ -271,9 +272,30 @@ export class StrawmanAgentDO {
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly env: StrawmanEnv,
-  ) {}
+  ) {
+    void this.ctx.blockConcurrencyWhile(async () => {
+      const sql = doSql(this.ctx.storage);
+      if (sql) edgeStoreFromSql(sql);
+    });
+  }
+
+  private edgeStore() {
+    return edgeStoreFromSql(doSql(this.ctx.storage));
+  }
 
   async fetch(request: Request): Promise<Response> {
+    const now = Date.now();
+    const kv = doStorageStore(this.ctx.storage);
+    const state = await loadRuntimeState(kv, this.ctx.id.toString(), true);
+    const tankScheduleAt = state.schedule ? now + state.schedule.intervalMs : null;
+    const edge = await handleEdgeDoRequest({
+      request,
+      store: this.edgeStore(),
+      storage: this.ctx.storage,
+      now,
+      tankScheduleAt,
+    });
+    if (edge) return edge;
     const url = new URL(request.url);
     const route = parseAgentRoute(url.pathname) ?? { agentCapId: this.ctx.id.toString(), action: 'state' as const };
     const cors = new Headers({ 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -281,7 +303,7 @@ export class StrawmanAgentDO {
       request,
       agentCapId: route.agentCapId,
       action: route.action,
-      store: doStorageStore(this.ctx.storage),
+      store: kv,
       env: this.env,
       durable: true,
       cors,
@@ -289,13 +311,15 @@ export class StrawmanAgentDO {
   }
 
   async alarm(): Promise<void> {
-    const store = doStorageStore(this.ctx.storage);
-    let state = await loadRuntimeState(store, this.ctx.id.toString(), true);
-    state = await maybeRunSchedule(state, this.env, Date.now());
-    await saveRuntimeState(store, state);
-    if (state.schedule) {
-      await this.ctx.storage.setAlarm(Date.now() + state.schedule.intervalMs);
-    }
+    const now = Date.now();
+    const edge = this.edgeStore();
+    edge.expireDueLeases(now);
+    const kv = doStorageStore(this.ctx.storage);
+    let state = await loadRuntimeState(kv, this.ctx.id.toString(), true);
+    state = await maybeRunSchedule(state, this.env, now);
+    await saveRuntimeState(kv, state);
+    const tankScheduleAt = state.schedule ? now + state.schedule.intervalMs : null;
+    await scheduleEdgeAlarm(this.ctx.storage, edge, now, tankScheduleAt);
   }
 }
 

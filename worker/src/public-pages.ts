@@ -31,10 +31,12 @@ h1{margin:0 0 8px;font-size:28px;letter-spacing:-.03em}
 h2{margin:24px 0 8px;font-size:18px}
 p{color:var(--muted);line-height:1.6;font-size:15px}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(62,224,176,.14);color:var(--mint);font-size:12px;font-weight:650}
-.row{display:grid;grid-template-columns:140px 1fr;gap:8px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.row{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
 .row:first-of-type{border-top:0}
+.row > :last-child{min-width:0;overflow-wrap:anywhere;word-break:break-all}
 .label{color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding-top:3px}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}
+.mono,strong{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere;word-break:break-all}
+strong{font-family:inherit;font-size:inherit}
 .tips{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
 button,.btn{font:inherit;cursor:pointer;border:0;border-radius:16px;padding:12px 14px;font-weight:650;color:#fff;background:linear-gradient(180deg,#3d8ee0,#2775ca)}
 button.secondary,.btn-secondary{background:#101826;border:1px solid var(--line);color:var(--text)}
@@ -68,6 +70,20 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 }
 
+
+export function samePayRecipient(to: string, address?: string): boolean {
+  return Boolean(address && address.trim().toLowerCase() === to.trim().toLowerCase());
+}
+
+export function payRecipientHtml(to: string, address?: string, nameStatus?: string): string {
+  const primary = `<strong>${escapeHtml(to)}</strong>`;
+  const secondary = address && !samePayRecipient(to, address)
+    ? `<div class="mono">${escapeHtml(address)}</div>`
+    : '';
+  const status = nameStatus ? `<div>${escapeHtml(nameStatus)}</div>` : '';
+  return `${primary}${secondary}${status}`;
+}
+
 export function creatorDemoHtml(origin: string): string {
   const payExample = buildPayLink({ to: DEMO_RECIPIENT, amount: '0.50', memo: 'Thanks for the essay', network: 'mainnet' }, origin);
   const x402 = JSON.stringify({
@@ -82,9 +98,9 @@ export function creatorDemoHtml(origin: string): string {
   <meta name="x402-price" content="0.10" />`;
   const body = `
     <div class="card" data-waap-page="creator">
-      <span class="badge">Zero-fee Circle USDC · Gas Sponsored</span>
+      <span class="badge">Atlas · Zero-fee Circle USDC (iUSD) · Gas Sponsored</span>
       <h1>A letter from the open web</h1>
-      <p>This is a live Brave Sui USDC creator demo. The page declares a payment identity with standard HTML meta tags — no tracker, no banner network, no BAT popup. A privacy-preserving browser wallet can discover <strong>${DEMO_RECIPIENT}</strong>, run anti-spoofing checks, and offer a 1-tap micro-tip. Unlocking the rest of the essay is an <code>x402</code> pay-per-read of 0.10 USDC, settled as <code>0x2::balance::send_funds</code> with a $0.00 network fee.</p>
+      <p>This is a live Atlas creator demo on the Cloudflare Edge Plane. The page declares a payment identity with standard HTML meta tags — no tracker, no banner network, no BAT popup. A privacy-preserving browser wallet can discover <strong>${DEMO_RECIPIENT}</strong>, run anti-spoofing checks, and offer a 1-tap micro-tip. Unlocking the rest of the essay is an <code>x402</code> pay-per-read of 0.10 USDC, settled as <code>0x2::balance::send_funds</code> with a $0.00 network fee.</p>
       <article>
         <p>Creator economies should not require a platform cut or a new token. If you can resolve a name to a canonical Sui address and a human can approve an exact USDC amount, tipping is just a payment link with a conscience.</p>
         <p>Open this page in the Sui USDC extension to see the micro-tip bar, or use WaaP below to attach a human-verified EVM / Sui identity. Nothing is signed until you approve it.</p>
@@ -102,7 +118,7 @@ export function creatorDemoHtml(origin: string): string {
       </div>
       <p class="status" id="waap-status"></p>
     </div>`;
-  return page('Creator demo — Brave Zero-Fee USDC', body, head);
+  return page('Creator demo — Atlas Zero-Fee USDC', body, head);
 }
 
 export function payRequestHtml(input: {
@@ -122,10 +138,10 @@ export function payRequestHtml(input: {
   const qr = qrSvg(url, 5);
   const body = `
     <div class="card" data-waap-page="pay" data-pay-to="${escapeHtml(input.to)}" data-pay-amount="${escapeHtml(input.amount)}" data-pay-network="${input.network}" data-pay-memo="${escapeHtml(input.memo ?? '')}" data-pay-from="${escapeHtml(input.from ?? '')}">
-      <span class="badge">Brave Pay Link · $0.00 Gas Sponsored</span>
-      <h1>Zero-fee USDC payment request</h1>
+      <span class="badge">Atlas Pay Link · $0.00 Gas Sponsored</span>
+      <h1>Atlas zero-fee USDC payment request</h1>
       ${input.error ? `<p class="err">${escapeHtml(input.error)}</p>` : ''}
-      <div class="row"><span class="label">Recipient</span><span><strong>${escapeHtml(input.to)}</strong>${input.recipientAddress ? `<div class="mono">${escapeHtml(input.recipientAddress)}</div>` : ''}${input.nameStatus ? `<div>${escapeHtml(input.nameStatus)}</div>` : ''}</span></div>
+      <div class="row"><span class="label">Recipient</span><span>${payRecipientHtml(input.to, input.recipientAddress, input.nameStatus)}</span></div>
       <div class="row"><span class="label">Amount</span><strong>${escapeHtml(input.amountDisplay ?? `${input.amount} USDC`)}</strong></div>
       <div class="row"><span class="label">Network fee</span><span>$0.00 (Gas Sponsored) · ${input.network}</span></div>
       <div class="row"><span class="label">Move call</span><span class="mono">0x2::balance::send_funds</span></div>
@@ -141,7 +157,7 @@ export function payRequestHtml(input: {
       </div>
       <p class="status" id="waap-status">Nothing is signed until you approve it in WaaP or the extension confirmation sheet.</p>
     </div>`;
-  return page('Brave Pay Link', body);
+  return page('Atlas Pay Link', body);
 }
 
 export async function resolvePaymentRecipient(input: string, env: Env): Promise<string | undefined> {

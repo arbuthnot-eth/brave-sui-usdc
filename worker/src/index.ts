@@ -35,6 +35,10 @@
  *   GET  /api/mcp             — MCP discovery (Streamable HTTP)
  *   POST /api/mcp             — MCP JSON-RPC 2.0 (official AI clients; no subscription proxy)
  *   POST /api/providers/register — self-hosted open-weights x402 hosts (ToS-guarded)
+ *   GET  /api/cf/edge-status — colo, SQLite DO, alarms, KV, Workers AI Gemma
+ *   GET  /api/v1/flags and /api/flags — feature flags + rollback criteria
+ *   GET  /metrics — Prometheus text exposition
+ *   GET  /api/v1/slo and /api/slo — availability + p95 latency SLOs/SLIs
  *   GET  /api/v1/models
  *   GET  /api/v1/byo-key      — official client-direct BYO-key policy (keys never stored)
  *   POST /api/v1/chat/completions — 402 / X-PAYMENT to the host payout address
@@ -89,6 +93,14 @@ import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 import { aiBackendMode, handleAiChat } from './ai-chat';
 import { handleX402 } from './x402';
 import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
+import { handleEdgeStatus } from './edge-plane';
+import {
+  attachAtlasHeaders,
+  flagsFromEnv,
+  loadFlagOverrides,
+  prometheusBody,
+  sloReport,
+} from './atlas-observability';
 import { handleMcp } from './mcp';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
 import { handleInferenceQuote, handleRentalLease, handleRentalList, handleRentalQuote } from './rentals';
@@ -103,6 +115,7 @@ import {
   PublicPageError,
 } from './public-pages';
 import { UnsafeUrlError } from '../../src/shared/safe-https';
+import { ATLAS_API_VERSION, ATLAS_LEGACY_SERVICE, ATLAS_NAME, ATLAS_SERVICE } from '../../src/shared/atlas';
 
 export { StrawmanAgentDO };
 
@@ -172,8 +185,7 @@ function parseNetwork(value: string | null, env: Env): WalrusNetwork {
   return raw === 'mainnet' ? 'mainnet' : 'testnet';
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+async function handleFetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get('origin');
 
@@ -184,7 +196,9 @@ export default {
     if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/health' || url.pathname === '/api/health')) {
       const body = JSON.stringify({
         ok: true,
-        service: 'sui-usdc-worker',
+        name: ATLAS_NAME,
+        service: ATLAS_SERVICE,
+        legacyService: ATLAS_LEGACY_SERVICE,
         agentStore: agentStoreMode(env),
         ai: aiBackendMode(env),
         durableObjects: strawmanRuntimeEnabled(env),
@@ -199,9 +213,60 @@ export default {
         walletFirewall: true,
         waapOfficialSdk: true,
         googleStrawman: true,
+        cloudflareEdge: true,
+        workersAi: Boolean(env.AI),
+        sqliteDo: Boolean(env.STRAWMAN_AGENTS),
+        alarms: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
+    }
+
+    const flagsPath = url.pathname === '/api/v1/flags' || url.pathname === '/api/flags';
+    if ((request.method === 'GET' || request.method === 'HEAD') && flagsPath) {
+      const flags = flagsFromEnv(env, await loadFlagOverrides(env));
+      const body = {
+        ok: true,
+        name: ATLAS_NAME,
+        service: ATLAS_SERVICE,
+        apiVersion: ATLAS_API_VERSION,
+        flags,
+        killSwitch: 'Disable a flag instantly with ATLAS_DISABLED_FLAGS or a StrawmanAgentDO feature_flags override. Each flag ships rollback criteria and a rollback action.',
+      };
+      const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify(body), { status: 200, headers });
+    }
+
+    const metricsPath = url.pathname === '/metrics' || url.pathname === '/api/v1/metrics' || url.pathname === '/api/metrics';
+    if ((request.method === 'GET' || request.method === 'HEAD') && metricsPath) {
+      const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
+      headers.set('content-type', 'text/plain; version=0.0.4; charset=utf-8');
+      const body = prometheusBody();
+      return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
+    }
+
+    const sloPath = url.pathname === '/api/v1/slo' || url.pathname === '/api/slo';
+    if ((request.method === 'GET' || request.method === 'HEAD') && sloPath) {
+      return new Response(JSON.stringify(sloReport()), { status: 200, headers: corsHeaders(origin, env, 'GET, HEAD, OPTIONS') });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/v1/health') {
+      const healthUrl = new URL(request.url);
+      healthUrl.pathname = '/health';
+      return handleFetch(new Request(healthUrl, request), env);
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/v1/cf/edge-status') {
+      const statusUrl = new URL(request.url);
+      statusUrl.pathname = '/api/cf/edge-status';
+      return handleFetch(new Request(statusUrl, request), env);
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/cf/edge-status') {
+      const status = await handleEdgeStatus(request, env);
+      const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
+      for (const [key, value] of status.headers) headers.set(key, value);
+      return new Response(request.method === 'HEAD' ? null : status.body, { status: 200, headers });
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/waap-bridge' || url.pathname === '/auth-bridge')) {
@@ -580,5 +645,11 @@ export default {
       return env.ASSETS.fetch(request);
     }
     return json({ ok: false, error: 'Not found.' }, 404, origin, env);
+}
+
+export default {
+  async fetch(request: Request, env: Env = {} as Env): Promise<Response> {
+    const started = Date.now();
+    return attachAtlasHeaders(await handleFetch(request, env), request, env, started);
   },
 } satisfies ExportedHandler<Env>;
