@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -32,6 +33,11 @@ using brave_wallet::ens::IsEvmCoinType;
 using brave_wallet::ens::Namehash;
 using brave_wallet::ens::NamehashAllowLongLabels;
 using brave_wallet::ens::ParseOffchainLookup;
+using brave_wallet::ens::DetectAddressPoisoning;
+using brave_wallet::ens::NameDisplayStatus;
+using brave_wallet::ens::NameRejectReason;
+using brave_wallet::ens::PoisoningRisk;
+using brave_wallet::ens::ValidateNameForDisplay;
 using brave_wallet::ens::VerifyForwardReverseMatch;
 using brave_wallet::ens::kEnsip11CoinTypeFlag;
 
@@ -575,6 +581,169 @@ void TestBenchmark() {
       [&] { (void)EncodeMulticallCalldata(calls); });
 }
 
+std::string Utf8(std::initializer_list<char32_t> cps) {
+  std::string out;
+  for (char32_t cp : cps) {
+    if (cp < 0x80) {
+      out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+  return out;
+}
+
+void ExpectName(std::string_view name, NameDisplayStatus status,
+                NameRejectReason reason) {
+  const auto r = ValidateNameForDisplay(name);
+  EXPECT_EQ(static_cast<int>(r.status), static_cast<int>(status));
+  EXPECT_EQ(static_cast<int>(r.reason), static_cast<int>(reason));
+}
+
+void TestNameGuard() {
+  ExpectName("vitalik.eth", NameDisplayStatus::kValid, NameRejectReason::kNone);
+  ExpectName("alice.sui", NameDisplayStatus::kValid, NameRejectReason::kNone);
+  ExpectName("@deepbook/core", NameDisplayStatus::kValid,
+             NameRejectReason::kNone);
+  ExpectName("Alice-2.sui", NameDisplayStatus::kValid, NameRejectReason::kNone);
+
+  ExpectName("", NameDisplayStatus::kRejected, NameRejectReason::kEmpty);
+  ExpectName(" vitalik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kWhitespace);
+  ExpectName("vitalik.eth ", NameDisplayStatus::kRejected,
+             NameRejectReason::kWhitespace);
+  ExpectName("vitalik .eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kWhitespace);
+  ExpectName("foo..eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kEmptyLabel);
+  ExpectName(".eth", NameDisplayStatus::kRejected, NameRejectReason::kEmptyLabel);
+  ExpectName("vitalik.", NameDisplayStatus::kRejected,
+             NameRejectReason::kEmptyLabel);
+  ExpectName("org/", NameDisplayStatus::kRejected, NameRejectReason::kEmptyLabel);
+
+  // ASCII controls must never be silently accepted.
+  ExpectName(std::string("vita") + '\x01' + "lik.eth",
+             NameDisplayStatus::kRejected, NameRejectReason::kControlCharacter);
+  ExpectName(std::string("vitalik.eth") + '\x7f', NameDisplayStatus::kRejected,
+             NameRejectReason::kControlCharacter);
+
+  // Bidi overrides U+202A..U+202E, U+2066..U+2069, U+200E, U+200F.
+  ExpectName("vitalik" + Utf8({0x202E}) + ".eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+  ExpectName(Utf8({0x202A}) + "vitalik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+  ExpectName("pay" + Utf8({0x2066}) + ".eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+  ExpectName("pay" + Utf8({0x200E}) + ".eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+  ExpectName("pay" + Utf8({0x200F}) + ".eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+  ExpectName("pay" + Utf8({0x2069}) + ".eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kBidiOverride);
+
+  // Zero-width / invisible: U+200B..U+200D, U+FEFF.
+  ExpectName("vita" + Utf8({0x200B}) + "lik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kZeroWidth);
+  ExpectName("vita" + Utf8({0x200C}) + "lik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kZeroWidth);
+  ExpectName("vita" + Utf8({0x200D}) + "lik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kZeroWidth);
+  ExpectName(Utf8({0xFEFF}) + "vitalik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kZeroWidth);
+
+  // Invalid UTF-8: overlong, truncated, surrogates, bare continuation.
+  const std::string overlong_slash("\xC0\xAF""foo.eth", 3 + 7);
+  // The string above is wrong because I mixed. Build explicitly:
+  std::string overlong;
+  overlong.push_back(static_cast<char>(0xC0));
+  overlong.push_back(static_cast<char>(0xAF));  // overlong '/'
+  overlong += "foo.eth";
+  ExpectName(overlong, NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+
+  std::string overlong_a;
+  overlong_a.push_back(static_cast<char>(0xE0));
+  overlong_a.push_back(static_cast<char>(0x80));
+  overlong_a.push_back(static_cast<char>(0x81));  // overlong U+0001
+  overlong_a += ".eth";
+  ExpectName(overlong_a, NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+
+  std::string truncated;
+  truncated.push_back(static_cast<char>(0xE2));
+  truncated.push_back(static_cast<char>(0x80));  // missing last byte of U+200B
+  truncated += "vitalik.eth";
+  ExpectName(truncated, NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+
+  std::string surrogate;
+  surrogate.push_back(static_cast<char>(0xED));
+  surrogate.push_back(static_cast<char>(0xA0));
+  surrogate.push_back(static_cast<char>(0x80));  // U+D800
+  surrogate += ".eth";
+  ExpectName(surrogate, NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+
+  std::string continuation;
+  continuation.push_back(static_cast<char>(0x80));
+  continuation += "vitalik.eth";
+  ExpectName(continuation, NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+
+  // Punycode is never silently trusted.
+  ExpectName("xn--fiqs8s.eth", NameDisplayStatus::kPunycodeWarning,
+             NameRejectReason::kNone);
+  ExpectName("XN--nxasmq6b.eth", NameDisplayStatus::kPunycodeWarning,
+             NameRejectReason::kNone);
+
+  // Raw non-ASCII and mixed-script confusables.
+  // Cyrillic 'а' (U+0430) + Latin "lice.eth"
+  ExpectName(Utf8({0x0430}) + "lice.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kMixedScript);
+  // All-Cyrillic label.
+  ExpectName(Utf8({0x0432, 0x0438, 0x0442}) + ".eth",
+             NameDisplayStatus::kRejected, NameRejectReason::kNonAscii);
+
+  // ---- Address poisoning -----------------------------------------------
+  const char* evm_known = "0x1234567890abcdef1234567890abcdef12345678";
+  const char* evm_poison =
+      "0x1234567800000000000000000000000012345678";  // first 4 + last 4 hex
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(evm_poison, evm_known)),
+            static_cast<int>(PoisoningRisk::kHigh));
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(evm_known, evm_known)),
+            static_cast<int>(PoisoningRisk::kNone));
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(
+                "0x9994567890abcdef1234567890abcdef12345678", evm_known)),
+            static_cast<int>(PoisoningRisk::kNone));
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning("not-an-address", evm_known)),
+            static_cast<int>(PoisoningRisk::kNone));
+
+  // Sui 32-byte addresses: first 4 + last 4 hex after 0x.
+  const char* sui_known =
+      "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+  const char* sui_poison =
+      "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789";
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(sui_poison, sui_known)),
+            static_cast<int>(PoisoningRisk::kHigh));
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(
+                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                sui_known)),
+            static_cast<int>(PoisoningRisk::kNone));  // identical, no 0x
+  // Different lengths (EVM vs Sui) are not compared.
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoning(evm_known, sui_known)),
+            static_cast<int>(PoisoningRisk::kNone));
+}
+
 }  // namespace
 
 int main() {
@@ -589,7 +758,8 @@ int main() {
   RUN_TEST(TestTextAbi);
   RUN_TEST(TestAdversarial);
   RUN_TEST(TestBenchmark);
+  RUN_TEST(TestNameGuard);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "11 test cases.\n";
+            << "12 test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

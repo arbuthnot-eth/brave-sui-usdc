@@ -8,7 +8,9 @@ import type { EnsLookupResult } from '../shared/ens-lookup';
 import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
-import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
+import { detectAddressPoisoning, nameGuardBadge, validateNameForDisplay } from '../shared/name-guard';
+import { inspectGaslessUsdcTx, shortDigest, type InspectPreview } from '../shared/tx-inspect';
+import { formatUsdcFixed, looksLikeSuins, parseUsdc } from '../shared/usdc';
 import { AmbassadorsPanel } from './AmbassadorsPanel';
 import { AskAiPanel } from './AskAiPanel';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
@@ -50,6 +52,7 @@ export function App({ mode }: { mode: Mode }) {
   const [amount, setAmount] = useState('');
   const [resolved, setResolved] = useState<string | null>(null);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
+  const [confirmPreview, setConfirmPreview] = useState<InspectPreview | null>(null);
   const [ikaBusy, setIkaBusy] = useState<string | null>(null);
   const [ensSync, setEnsSync] = useState<EnsSyncPayload | null>(null);
   const [ensSyncBusy, setEnsSyncBusy] = useState<string | null>(null);
@@ -178,6 +181,25 @@ export function App({ mode }: { mode: Mode }) {
   const units = session?.usdcBalanceUnits ? BigInt(session.usdcBalanceUnits) : 0n;
   const network: SuiNetwork = session?.network ?? getDefaultNetwork();
   const gasless = network === 'mainnet';
+  const senderAddress = session?.account?.address ?? '';
+  const recipientSafety = useMemo(() => {
+    const value = recipient.trim();
+    if (!value) return null;
+    const isName = !value.startsWith('0x') && !value.startsWith('0X') && (
+      value.includes('.') || value.includes('@') || value.includes('/')
+    );
+    const name = isName ? validateNameForDisplay(value) : null;
+    const addressForPoison = resolved && resolved.startsWith('0x') ? resolved : (value.startsWith('0x') ? value : '');
+    const poisoning = addressForPoison && senderAddress
+      ? detectAddressPoisoning(addressForPoison, senderAddress)
+      : 'none';
+    return { name, poisoning };
+  }, [recipient, resolved, senderAddress]);
+  const recipientBlocked = Boolean(
+    recipientSafety && (
+      recipientSafety.name?.status === 'rejected' || recipientSafety.poisoning === 'high'
+    ),
+  );
 
   const connectWith = async (
     type: 'CONNECT_PASSKEY' | 'CONNECT_BRAVE_WALLET' | 'CONNECT_BRAVE_SOLANA' | 'CONNECT_WAAP',
@@ -315,13 +337,87 @@ export function App({ mode }: { mode: Mode }) {
     }
   };
 
-  const send = async () => {
+  const reviewSend = async () => {
     setError(null);
     setSendResult(null);
-    setBusy('Preparing a gasless USDC transfer…');
+    setBusy('Inspecting transfer…');
+    try {
+      if (recipientBlocked) {
+        setError('Fix the recipient warning before reviewing this transfer.');
+        return;
+      }
+      parseUsdc(amount);
+      let resolvedAddress = resolved;
+      if (looksLikeSuins(recipient) || isEnsName(recipient)) {
+        const result = await extCall<{ address: string }>({ type: 'RESOLVE_RECIPIENT', input: recipient });
+        resolvedAddress = result.address;
+        setResolved(resolvedAddress);
+      } else {
+        resolvedAddress = recipient.trim();
+      }
+      const payload = {
+        sender: session!.account!.address,
+        recipient: recipient.trim(),
+        recipientAddress: resolvedAddress ?? undefined,
+        amount,
+        network,
+        rejectSelfTransfer: true,
+        knownAddresses: [session!.account!.address],
+      };
+      const local = inspectGaslessUsdcTx(payload);
+      if (!local.ok) {
+        setConfirmPreview(null);
+        setError(local.error);
+        return;
+      }
+      let next = local.preview;
+      const base = (session?.bridgeUrl ?? bridgeUrl ?? getConfiguredBridgeUrl()).replace(/\/$/, '');
+      if (base) {
+        try {
+          const res = await fetch(`${base}/api/tx/inspect`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json() as { ok?: boolean; error?: string; preview?: InspectPreview };
+          if (data.ok && data.preview) {
+            next = data.preview;
+          } else if (data && data.ok === false) {
+            setConfirmPreview(null);
+            setError(data.error ?? 'The worker rejected this transfer.');
+            return;
+          }
+        } catch {
+          // Local preview is authoritative when the worker is unreachable.
+        }
+      }
+      setConfirmPreview(next);
+    } catch (err) {
+      setConfirmPreview(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const rejectSend = () => {
+    setConfirmPreview(null);
+    setError(null);
+    setNotice(null);
+  };
+
+  const send = async () => {
+    if (!confirmPreview) {
+      setError('Review and approve this transfer before signing.');
+      return;
+    }
+    setError(null);
+    setSendResult(null);
+    setBusy('Waiting for your approval…');
     try {
       const result = await extCall<SendResult>({ type: 'SEND_USDC', recipient, amount });
       setSendResult(result);
+      setConfirmPreview(null);
       setNotice(result.gasless ? 'Sent with no network fee.' : 'Sent. A sponsor or network fee may have applied.');
       setAmount('');
       await refresh();
@@ -348,14 +444,14 @@ export function App({ mode }: { mode: Mode }) {
 
   const ika = session?.ika;
   const title = useMemo(() => {
-    if (view === 'send') return 'Send USDC';
+    if (view === 'send') return confirmPreview ? 'Confirm send' : 'Send USDC';
     if (view === 'receive') return 'Receive USDC';
     if (view === 'vault') return 'Vault';
     if (view === 'agents') return 'Agents';
     if (view === 'memory') return 'Memory';
     if (view === 'ask') return 'Ask AI';
     return 'Sui USDC';
-  }, [view]);
+  }, [view, confirmPreview]);
 
   if (!session && !error) {
     return (
@@ -444,23 +540,45 @@ export function App({ mode }: { mode: Mode }) {
       </div>
 
       <nav className="tabs" aria-label="Wallet sections">
-        {([
-          ['home', 'Home'],
-          ['send', 'Send'],
-          ['vault', 'Vault'],
-          ['agents', 'Agents'],
-          ['memory', 'Memory'],
-          ['ask', 'Ask AI'],
-        ] as const).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={`tab ${view === id ? 'active' : ''}`}
-            onClick={() => { setView(id); setError(null); setSendResult(null); }}
-          >
-            {label}
-          </button>
-        ))}
+        <div className="tab-group">
+          <span className="tab-group-label">Web3</span>
+          <div className="tab-row">
+            {([
+              ['home', 'Home'],
+              ['send', 'Send'],
+              ['receive', 'Receive'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`tab ${view === id ? 'active' : ''}`}
+                onClick={() => { setView(id); setError(null); setSendResult(null); setConfirmPreview(null); }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="tab-group tab-group-optional">
+          <span className="tab-group-label">Web4 Optional</span>
+          <div className="tab-row">
+            {([
+              ['vault', 'Vault'],
+              ['agents', 'Agents'],
+              ['memory', 'Memory'],
+              ['ask', 'Ask AI'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`tab ${view === id ? 'active' : ''}`}
+                onClick={() => { setView(id); setError(null); setSendResult(null); setConfirmPreview(null); }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </nav>
 
       {view === 'home' ? (
@@ -666,15 +784,82 @@ export function App({ mode }: { mode: Mode }) {
       {view === 'send' ? (
         <>
           <div className="card">
+            {confirmPreview ? (
+              <div className="confirm-sheet" role="dialog" aria-labelledby="confirm-title">
+                <h2 id="confirm-title">Review this transfer</h2>
+                <p className="muted">Nothing is signed until you tap Approve &amp; Sign.</p>
+                <div className="confirm-row">
+                  <span className="confirm-label">Recipient</span>
+                  <span>
+                    {confirmPreview.recipientInput && confirmPreview.recipientInput !== confirmPreview.recipient ? (
+                      <strong>{confirmPreview.recipientInput}</strong>
+                    ) : null}
+                    <span className="mono confirm-addr">{confirmPreview.recipient}</span>
+                    {confirmPreview.nameGuard ? (
+                      <span className={`safety-badge ${nameGuardBadge(confirmPreview.nameGuard).kind}`}>
+                        {nameGuardBadge(confirmPreview.nameGuard).label}
+                      </span>
+                    ) : (
+                      <span className="safety-badge verified">Verified address</span>
+                    )}
+                  </span>
+                </div>
+                <div className="confirm-row">
+                  <span className="confirm-label">Amount</span>
+                  <strong>{confirmPreview.amount}</strong>
+                </div>
+                <div className="confirm-row">
+                  <span className="confirm-label">Network fee</span>
+                  <span>
+                    {confirmPreview.networkFee}
+                    <span className="muted confirm-sub">
+                      Sponsor {confirmPreview.sponsor ? shortAddress(confirmPreview.sponsor) : 'protocol gasless'}
+                      {' · '}gas budget cap {confirmPreview.maxGasBudgetMist} MIST
+                    </span>
+                  </span>
+                </div>
+                <div className="confirm-row">
+                  <span className="confirm-label">Move call</span>
+                  <span className="mono">{confirmPreview.target}</span>
+                </div>
+                <div className="confirm-row">
+                  <span className="confirm-label">Permission</span>
+                  <span>{confirmPreview.permission.replace(' -- ', ' — ')}</span>
+                </div>
+                <div className="confirm-row">
+                  <span className="confirm-label">Intent digest</span>
+                  <span className="digest-row">
+                    <span className="mono">{shortDigest(confirmPreview.digest)}</span>
+                    <button type="button" className="ghost" onClick={() => void copyText(confirmPreview.digest)}>Copy</button>
+                  </span>
+                </div>
+                <div className="confirm-actions">
+                  <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={rejectSend}>Reject</button>
+                  <button type="button" className="btn btn-primary" disabled={Boolean(busy) || recipientBlocked} onClick={() => void send()}>
+                    {busy ? <span className="spinner" /> : null}
+                    {busy ?? 'Approve & Sign'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
             <div className="field">
               <label>Recipient (Sui address, name.sui, or name.eth)</label>
               <input
                 value={recipient}
                 placeholder="0x…, alice.sui, or alice.eth"
-                onChange={(e) => { setRecipient(e.target.value); setResolved(null); }}
+                onChange={(e) => { setRecipient(e.target.value); setResolved(null); setConfirmPreview(null); }}
                 onBlur={() => void resolveIfNeeded()}
               />
               {resolved ? <span className="muted">Resolves to {shortAddress(resolved)}</span> : null}
+              {recipientSafety?.name ? (
+                <span className={`safety-badge ${nameGuardBadge(recipientSafety.name).kind}`}>
+                  {nameGuardBadge(recipientSafety.name).label}
+                </span>
+              ) : null}
+              {recipientSafety?.poisoning === 'high' ? (
+                <span className="safety-badge danger">Looks like your address — possible poisoning</span>
+              ) : null}
             </div>
             <div className="field">
               <label>Amount</label>
@@ -682,15 +867,21 @@ export function App({ mode }: { mode: Mode }) {
                 inputMode="decimal"
                 value={amount}
                 placeholder="0.01"
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => { setAmount(e.target.value); setConfirmPreview(null); }}
               />
               <span className="muted">Minimum 0.01 USDC · Available {formatUsdcFixed(units, 2)}</span>
             </div>
-            <div className="badge"><i />{gasless ? 'No network fee' : 'Will use the sponsor hook if configured'}</div>
-            <button className="btn btn-primary btn-full" disabled={Boolean(busy) || !recipient || !amount} onClick={() => void send()}>
+            <div className="badge"><i />{gasless ? 'No network fee · Gas Sponsored' : 'Will use the sponsor hook if configured'}</div>
+            <button
+              className="btn btn-primary btn-full"
+              disabled={Boolean(busy) || !recipient || !amount || recipientBlocked}
+              onClick={() => void reviewSend()}
+            >
               {busy ? <span className="spinner" /> : null}
-              {busy ?? 'Send USDC'}
+              {busy ?? 'Review transfer'}
             </button>
+              </>
+            )}
           </div>
           <LookupCard
             value={lookupInput}

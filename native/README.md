@@ -64,6 +64,10 @@ The Rust crate (`crate-type = ["staticlib", "rlib"]`) implements:
    gasless intent (target, coin type, addresses, minimum amount, no trailing bytes)
 5. `sui_decode_nautilus_intent_scope` — extract `intent_scope` and
    `timestamp_ms` into caller-owned out-params (no allocation across FFI)
+6. `sui_inspect_gasless_usdc_tx` — pre-sign preview: official Circle USDC
+   and `0x2::balance::send_funds` only, integer-math amount formatting,
+   gas-budget cap, zero/self-transfer checks, deterministic summary, and
+   the Blake2b-256 digest the signer will see (caller-owned buffer)
 
 `extern "C"` entry points never panic across the FFI boundary (they
 `catch_unwind` and return `SUI_FFI_OK` / `SUI_FFI_INVALID_SIGNATURE` /
@@ -91,3 +95,12 @@ npm run build
 
 See [`docs/brave-wallet-core-architecture.md`](../docs/brave-wallet-core-architecture.md)
 for the exact drop path into `brave-core`.
+
+
+## Display-name and address-poisoning guard
+
+`ens_multichain_cpp` also ships `ValidateNameForDisplay` and
+`DetectAddressPoisoning` so a confirmation sheet never silently renders
+a bidi / zero-width / punycode / prefix-suffix lookalike as trusted.
+See `docs/brave-wallet-core-architecture.md`, `BUILD.gn.example`, and
+`brave_wallet_sui.mojom`.

@@ -1,0 +1,102 @@
+// Copyright 2026 The Brave Authors. All rights reserved.
+// Example only — land under components/brave_wallet/common/.
+//
+// Mojo surface for a gasless Circle USDC Sui transfer preview and the
+// ENS / SuiNS / MVR display-name guard. The browser process implements
+// these interfaces; the UI process never sees raw transaction bytes
+// without a typed preview. Neither interface ever signs.
+
+module brave_wallet.mojom;
+
+// Official Circle USDC coin types and the only allowed Move target are
+// enforced in Rust (`sui_inspect_gasless_usdc_tx`). The mojom is a
+// typed view of that result for chrome://wallet-panel / ConfirmationBubble.
+
+enum SuiUsdcInspectError {
+  kOk,
+  kInvalidArgument,
+  kInvalidAddress,
+  kAmountTooSmall,
+  kZeroAddress,
+  kSelfTransfer,
+  kUnknownCoinType,
+  kInvalidTarget,
+  kGasBudgetTooHigh,
+  kNameRejected,
+  kAddressPoisoning,
+  kBufferTooSmall,
+  kInternal,
+};
+
+struct SuiUsdcTxPreview {
+  string summary;
+  string amount_display;
+  array<uint8> intent_digest;
+  string sender;
+  string recipient;
+  string recipient_display_name;
+  string coin_type;
+  string target;
+  string? sponsor;
+  uint64 amount_base_units;
+  uint64 gas_budget_mist;
+  uint64 max_gas_budget_mist;
+  string network_fee;          // always "$0.00 (Gas Sponsored)" for this path
+  string permission_scope;     // exact-amount send_funds; no approvals / drainage
+};
+
+enum NameDisplayStatus {
+  kValid,
+  kPunycodeWarning,
+  kRejected,
+};
+
+enum NameRejectReason {
+  kNone,
+  kEmpty,
+  kWhitespace,
+  kControlCharacter,
+  kBidiOverride,
+  kZeroWidth,
+  kInvalidUtf8,
+  kEmptyLabel,
+  kNonAscii,
+  kMixedScript,
+};
+
+struct NameDisplayResult {
+  NameDisplayStatus status;
+  NameRejectReason reason;
+};
+
+enum PoisoningRisk {
+  kNone,
+  kHigh,
+};
+
+// Implemented in the browser process by SuiTxManager. The UI calls
+// InspectGaslessUsdcTx and only then may prompt the human. There is no
+// Sign() method here on purpose — signing stays on the existing
+// KeyringService / hardware / passkey path after the user approves.
+interface SuiTxManager {
+  InspectGaslessUsdcTx(
+      string sender,
+      string recipient,
+      string? sponsor,
+      uint64 amount_base_units,
+      string? coin_type,
+      string? target,
+      uint64 gas_budget_mist,
+      uint64 max_gas_budget_mist,
+      bool reject_self_transfer) =>
+      (SuiUsdcInspectError error, SuiUsdcTxPreview? preview);
+};
+
+// Implemented next to EnsResolverTask. The confirmation sheet and the
+// send form call these so a homoglyph or lookalike address is never
+// rendered as trusted.
+interface EnsDisplayGuard {
+  ValidateNameForDisplay(string name) => (NameDisplayResult result);
+  DetectAddressPoisoning(string candidate, string known_address) =>
+      (PoisoningRisk risk);
+};

@@ -14,6 +14,7 @@
  *   GET  /api/ens/reverse     — ENSIP-19 primary name for EVM, Sui (784), or Solana (501)
  *   GET  /api/ens/lookup      — single-call reverse + forward (primary Solana 501 + multichain)
  *   GET  /api/mvr/resolve     — MVR @org/pkg + ENS contract registry (ENSIP-11 L2s, mvr.* text)
+ *   POST /api/tx/inspect      — gasless USDC intent preview (Circle USDC + send_funds + anti-spoof)
  *   POST /api/swarm/lookup    — lookup + optional Walrus snapshot pin
  *   POST /api/swarm/fanout    — scoped strawman agent swarm fan-out
  *   GET  /api/tank/:owner     — Personal Gas & IKA Tank
@@ -67,6 +68,7 @@ import { handleMcp } from './mcp';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
 import { handleAmbassadorRoutes } from './ambassadors';
 import { handleMvrResolve, MvrHttpError, parseMvrNetwork } from './mvr';
+import { handleTxInspect, TxInspectHttpError } from './tx-inspect';
 
 export { StrawmanAgentDO };
 
@@ -157,6 +159,7 @@ export default {
         modelRouter: true,
         ambassadors: true,
         mvr: true,
+        txInspect: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -437,6 +440,19 @@ export default {
       } catch (error) {
         const status = error instanceof MvrHttpError ? error.status : 500;
         return json({ ok: false, error: error instanceof Error ? error.message : 'MVR resolve failed.' }, status, origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/tx/inspect') {
+      try {
+        const body = await request.json();
+        return json(handleTxInspect(body), 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        if (error instanceof TxInspectHttpError) {
+          return json(error.body, error.status, origin, env, 'POST, OPTIONS');
+        }
+        const message = error instanceof Error ? error.message : 'Transaction inspection failed.';
+        return json({ ok: false, error: message, code: 'INVALID_ARGUMENT' }, 400, origin, env, 'POST, OPTIONS');
       }
     }
 

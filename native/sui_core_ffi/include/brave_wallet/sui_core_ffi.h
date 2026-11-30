@@ -19,17 +19,27 @@ enum {
   SUI_FFI_AMOUNT_TOO_SMALL = 3,
   SUI_FFI_INVALID_SIGNATURE = 4,
   SUI_FFI_BUFFER_TOO_SMALL = 5,
-  SUI_FFI_INTERNAL = 6
+  SUI_FFI_INTERNAL = 6,
+  SUI_FFI_ZERO_ADDRESS = 7,
+  SUI_FFI_SELF_TRANSFER = 8,
+  SUI_FFI_UNKNOWN_COIN_TYPE = 9,
+  SUI_FFI_INVALID_TARGET = 10,
+  SUI_FFI_GAS_BUDGET_TOO_HIGH = 11
 };
 
 /* Mainnet Circle USDC type and protocol-level minimum (0.01 USDC). */
 #define SUI_FFI_MAINNET_USDC_TYPE \
   "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC"
 #define SUI_FFI_SEND_FUNDS_TARGET "0x2::balance::send_funds"
+#define SUI_FFI_TESTNET_USDC_TYPE \
+  "0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC"
 #define SUI_FFI_MIN_USDC_BASE_UNITS 10000u
 #define SUI_FFI_ADDRESS_STRING_LEN 66u /* "0x" + 64 hex, no NUL */
 #define SUI_FFI_ADDRESS_BUFFER_LEN 67u /* including NUL */
 #define SUI_FFI_DIGEST_LEN 32u
+#define SUI_FFI_DEFAULT_MAX_GAS_BUDGET_MIST 50000000ull
+#define SUI_FFI_FLAG_REJECT_SELF_TRANSFER 1u
+#define SUI_FFI_SUMMARY_BUFFER_LEN 1024u
 
 /* Normalize a Sui address to "0x" + 64 lowercase hex. `out_len` must be at
  * least SUI_FFI_ADDRESS_BUFFER_LEN. Never panics across the FFI boundary. */
@@ -69,6 +79,27 @@ int sui_decode_nautilus_intent_scope(const uint8_t* message,
                                      size_t message_len,
                                      uint8_t* intent_scope_out,
                                      uint64_t* timestamp_ms_out);
+
+/* Validate a gasless Circle USDC send_funds intent and write a
+ * deterministic human-readable preview plus the Blake2b-256 digest of
+ * the canonical BCS payload into caller-owned buffers. `sponsor`,
+ * `coin_type`, and `target` may be NULL (defaults: no sponsor, mainnet
+ * USDC, 0x2::balance::send_funds). `max_gas_budget_mist` of 0 uses
+ * SUI_FFI_DEFAULT_MAX_GAS_BUDGET_MIST. When `summary_len` is too small,
+ * returns SUI_FFI_BUFFER_TOO_SMALL and writes the required size
+ * (including the trailing NUL). */
+int sui_inspect_gasless_usdc_tx(const char* sender,
+                                const char* recipient,
+                                const char* sponsor,
+                                uint64_t amount_base_units,
+                                const char* coin_type,
+                                const char* target,
+                                uint64_t gas_budget_mist,
+                                uint64_t max_gas_budget_mist,
+                                uint32_t flags,
+                                char* summary_out,
+                                size_t* summary_len,
+                                uint8_t digest_out[32]);
 
 #ifdef __cplusplus
 }  /* extern "C" */

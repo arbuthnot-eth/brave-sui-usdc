@@ -29,6 +29,7 @@ The C++20 library is a self-contained, brave-core-idiomatic subset of what
 | `EncodeTextCalldata` / `EncodeSetTextCalldata` / `DecodeAbiString` | Public Resolver `text` / `setText` | Selectors `0x59d1d43c` / `0x10f13a8c`. Strict 32-byte word bounds; rejects `0xffffffff` offsets and truncated payloads. Enables `mvr.version`, `mvr.sui`, `mvr.abi`, `mvr.idl`, `mvr.walrus` without heap bloat |
 | `ParseOffchainLookup` | ERC-3668 CCIP-Read in `ens_resolver_task` | HTTPS-only gateways; rejects `file://`, `http://`, loopback (`127.0.0.1`, `localhost`) |
 | `BuildReverseNode` / `VerifyForwardReverseMatch` | ENSIP-19 reverse + forward verify | EVM `*.addr.reverse`; Sui `<64-hex>.310.reverse`; Solana `<64-hex>.1f5.reverse`; constant-time compare |
+| `ValidateNameForDisplay` / `DetectAddressPoisoning` | Confirmation-sheet name + address guard | Rejects bidi overrides, zero-width / invisible chars, controls, empty labels, mixed-script / raw non-ASCII confusables; flags punycode `xn--` as a warning; detects classic prefix+suffix address poisoning |
 
 This is the concrete extension of Brandon's open `brave-core` ENS work:
 
@@ -80,12 +81,15 @@ include.
 | `sui_verify_gasless_usdc_transfer_bounds` / `VerifyGaslessUsdcTransferBounds` | Strict BCS re-parse of that intent: target, coin type, addresses, amount, no trailing bytes. The wallet can re-validate a preview before the human confirms. |
 | `sui_verify_nautilus_envelope` / `VerifyNautilusEnvelope` | RFC-8032 Ed25519 verification of a Sui Nautilus `IntentMessage { intent, timestamp_ms, payload }`. Official Mysten weather vector is a unit test. |
 | `sui_decode_nautilus_intent_scope` / `DecodeNautilusIntentScope` | Extracts `intent_scope` and `timestamp_ms` into caller-owned out-params. **No allocation crosses the FFI boundary.** |
+| `sui_inspect_gasless_usdc_tx` / `InspectGaslessUsdcTx` | Pre-sign confirmation preview: official Circle USDC only, exact `0x2::balance::send_funds` target, zero/self-transfer/gas-cap checks, integer-math `"1.00 USDC"` formatting, deterministic summary, and the same Blake2b-256 digest the signer will see. Caller-owned summary buffer (NUL-terminated). |
 | `ByteView` (`std::string_view` / `std::span`) | Non-owning view helper so C++ call sites do not copy into `std::string` just to call C. |
 
 `SuiTxManager` (new, next to `EthTxManager` / `SolanaTxManager`) should:
 
 1. Build the unsigned `send_funds` intent in Rust.
-2. Show the preview and digest in the confirmation bubble.
+2. Run `InspectGaslessUsdcTx` and show the structured preview (recipient,
+   exact USDC amount, `$0.00 (Gas Sponsored)`, Move target, permission
+   scope, intent digest) in the confirmation bubble. Never auto-sign.
 3. Re-run `VerifyGaslessUsdcTransferBounds` on the bytes about to be signed.
 4. Hand the payload to the existing Brave Wallet signer (passkey, hardware,
    or imported key). The FFI never holds a private key.
@@ -130,6 +134,8 @@ components/brave_wallet/browser/sui_tx_manager.*  # new manager
 │  POST /api/mcp          portable MCP tools (official AI     │
 │                         clients; never a subscription proxy)│
 │  GET  /api/mvr/resolve  Mysten MVR + ENS contract registry  │
+│  POST /api/tx/inspect   same USDC / send_funds / anti-spoof │
+│                         preview the native FFI produces     │
 │  /api/x402/*            HTTP 402 over zero-fee Sui USDC     │
 │  StrawmanAgentDO        Durable Objects / KV, AgentCap      │
 │  Walrus + Seal          encrypted vault, not in the browser │
@@ -159,14 +165,34 @@ libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
 exist so an agent can resolve `@org/pkg` or `pkg.org.eth` to a verified
 package id — still read-only, still outside the signer.
 
+
+## 3a. Drop-in build + Mojo blueprint
+
+Concrete wiring files live next to the libraries so a `brave-core` reviewer
+does not have to invent the build graph:
+
+- [`native/BUILD.gn.example`](../native/BUILD.gn.example) — `source_set("ens_multichain")` and `source_set("sui_core")` / `sui_tx_manager` under `components/brave_wallet/browser/`, plus the Rust staticlib landing under `components/brave_wallet/rust/`. No `//third_party` additions.
+- [`native/brave_wallet_sui.mojom`](../native/brave_wallet_sui.mojom) — `SuiTxManager.InspectGaslessUsdcTx` and `EnsDisplayGuard` for the confirmation sheet. There is deliberately no `Sign()` method; approval stays on the existing keyring / hardware / passkey path.
+
+Copy those two files into `components/brave_wallet/common/` and
+`components/brave_wallet/browser/BUILD.gn` as annotated. The extension
+Send sheet and the Worker `POST /api/tx/inspect` route implement the
+same preview contract in TypeScript so reviewers can exercise the UX
+before the Mojo land, but they are not a dependency of the native
+libraries.
+
 ## 4. What a first `brave-core` PR should contain
 
 A single, reviewable PR:
 
 1. Land `ens_multichain.{h,cc}` next to `ens_resolver_task` and wire
-   ENSIP-11 + ENSIP-19 + hardened CCIP-Read + `text`/`setText`.
-2. Land the `sui_core` Rust crate and C++ RAII header. Do **not** land
-   `SuiTxManager` UI in the same PR unless the FFI is already reviewed.
+   ENSIP-11 + ENSIP-19 + hardened CCIP-Read + `text`/`setText`, plus
+   `ValidateNameForDisplay` / `DetectAddressPoisoning`.
+2. Land the `sui_core` Rust crate and C++ RAII header, including
+   `sui_inspect_gasless_usdc_tx`. Do **not** land `SuiTxManager` UI in
+   the same PR unless the FFI is already reviewed. Use
+   `native/BUILD.gn.example` and `native/brave_wallet_sui.mojom` as the
+   wiring map.
 3. Bring the unit tests and sanitizer flags with the code. Do not
    "add tests later."
 4. Leave MCP, x402, Walrus, and Durable Objects in this repository.

@@ -117,6 +117,56 @@ inline std::optional<NautilusIntentScope> DecodeNautilusIntentScope(
   return out;
 }
 
+struct GaslessUsdcTxInspection {
+  std::string summary;
+  Digest256 digest{};
+  int status = SUI_FFI_OK;
+};
+
+// Human-readable confirmation preview for a gasless USDC send. The
+// summary and digest are written into a stack buffer on the C ABI; this
+// wrapper copies the NUL-terminated summary into a std::string.
+inline GaslessUsdcTxInspection InspectGaslessUsdcTx(
+    std::string_view sender,
+    std::string_view recipient,
+    std::string_view sponsor,
+    uint64_t amount_base_units,
+    std::string_view coin_type,
+    std::string_view target,
+    uint64_t gas_budget_mist,
+    uint64_t max_gas_budget_mist,
+    uint32_t flags) {
+  const std::string sender_z(sender);
+  const std::string recipient_z(recipient);
+  const std::string sponsor_z(sponsor);
+  const std::string coin_z(coin_type);
+  const std::string target_z(target);
+  const char* sponsor_c = sponsor.empty() ? nullptr : sponsor_z.c_str();
+  const char* coin_c = coin_type.empty() ? nullptr : coin_z.c_str();
+  const char* target_c = target.empty() ? nullptr : target_z.c_str();
+  GaslessUsdcTxInspection out;
+  size_t needed = 0;
+  int rc = sui_inspect_gasless_usdc_tx(
+      sender_z.c_str(), recipient_z.c_str(), sponsor_c, amount_base_units,
+      coin_c, target_c, gas_budget_mist, max_gas_budget_mist, flags, nullptr,
+      &needed, nullptr);
+  if (rc != SUI_FFI_BUFFER_TOO_SMALL && rc != SUI_FFI_OK) {
+    out.status = rc;
+    return out;
+  }
+  std::string buf(needed, char{0});
+  rc = sui_inspect_gasless_usdc_tx(
+      sender_z.c_str(), recipient_z.c_str(), sponsor_c, amount_base_units,
+      coin_c, target_c, gas_budget_mist, max_gas_budget_mist, flags, buf.data(),
+      &needed, out.digest.data());
+  out.status = rc;
+  if (rc == SUI_FFI_OK) {
+    if (needed > 0) buf.resize(needed - 1);  // drop trailing NUL
+    out.summary = std::move(buf);
+  }
+  return out;
+}
+
 }  // namespace sui
 }  // namespace brave_wallet
 

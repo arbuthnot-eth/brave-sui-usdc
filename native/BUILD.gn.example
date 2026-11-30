@@ -1,0 +1,110 @@
+# Example only — this file is not consumed by this repository's CI.
+# It shows a realistic drop-in of ens_multichain_cpp and sui_core_ffi into
+# brave-core under:
+#
+#   components/brave_wallet/common/     (mojom + shared constants)
+#   components/brave_wallet/browser/    (C++ call sites, SuiTxManager)
+#   components/brave_wallet/rust/       (existing Rust FFI pattern)
+#
+# Zero //third_party additions. No viem, no ethers, no RTTI, no network I/O
+# in these targets. Copy into brave-core and adjust roots to //brave.
+
+# ---------------------------------------------------------------------------
+# components/brave_wallet/browser/BUILD.gn  (excerpt)
+# ---------------------------------------------------------------------------
+
+# import("//brave/build/config.gni")
+# import("//testing/test.gni")
+
+source_set("ens_multichain") {
+  sources = [
+    "ens_multichain.cc",
+    "ens_multichain.h",
+    "keccak256.cc",
+    "keccak256.h",
+  ]
+
+  # Self-contained C++20. Namehash, ENSIP-9/11/19 coin types, ERC-3668 URL
+  # hardening, MVR text ABI, display-name anti-spoofing, and address-poisoning
+  # detection all live here so EnsResolverTask does not grow new deps.
+  public_deps = []
+  deps = []
+
+  configs += [ "//brave/components/brave_wallet/common:enable_warnings" ]
+}
+
+source_set("sui_core") {
+  sources = [ "sui_core.h" ]
+
+  public_deps = [ "//brave/components/brave_wallet/rust:sui_core_ffi" ]
+}
+
+source_set("sui_tx_manager") {
+  sources = [
+    "sui_tx_manager.cc",
+    "sui_tx_manager.h",
+  ]
+
+  # SuiTxManager sits next to EthTxManager / SolanaTxManager. It builds a
+  # gasless Circle USDC send_funds intent in Rust, shows the human-readable
+  # preview + Blake2b-256 digest, re-verifies bounds, and hands the payload
+  # to the existing Brave Wallet signer. It never holds a private key and
+  # never auto-signs.
+  deps = [
+    ":sui_core",
+    ":ens_multichain",
+    "//brave/components/brave_wallet/common:mojom",
+  ]
+}
+
+# Wire the two libraries into the existing browser target, e.g.:
+#
+#   source_set("browser") {
+#     deps += [
+#       ":ens_multichain",
+#       ":sui_tx_manager",
+#     ]
+#   }
+
+# ---------------------------------------------------------------------------
+# components/brave_wallet/rust/BUILD.gn  (excerpt)
+# ---------------------------------------------------------------------------
+
+# rust_static_library("sui_core_ffi") {
+#   crate_root = "src/sui_core.rs"
+#   sources = [ "src/sui_core.rs" ]
+#   cxx_bindings = []          # C ABI in sui_core_ffi.h; no cxxbridge required
+#   configs -= [ "//build/config/compiler:chromium_code" ]
+#   configs += [ "//build/config/compiler:no_chromium_code" ]
+# }
+
+# ---------------------------------------------------------------------------
+# components/brave_wallet/common/BUILD.gn  (excerpt)
+# ---------------------------------------------------------------------------
+
+# mojom("mojom") {
+#   sources = [
+#     # existing brave_wallet.mojom …
+#     "brave_wallet_sui.mojom",
+#   ]
+# }
+
+# ---------------------------------------------------------------------------
+# Test targets (bring sanitizer flags with the code)
+# ---------------------------------------------------------------------------
+
+# test("brave_wallet_ens_multichain_unittests") {
+#   sources = [ "ens_multichain_unittest.cc" ]
+#   deps = [
+#     ":ens_multichain",
+#     "//testing/gtest",
+#   ]
+# }
+#
+# test("brave_wallet_sui_core_ffi_unittests") {
+#   sources = [ "sui_core_ffi_unittest.cc" ]
+#   deps = [
+#     ":sui_core",
+#     "//testing/gtest",
+#   ]
+# }

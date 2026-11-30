@@ -27,6 +27,7 @@
     "src/ambassadors.ts",
     "src/mcp.ts",
     "src/mvr.ts",
+    "src/tx-inspect.ts",
     "worker-env.d.ts"
   ]
 }

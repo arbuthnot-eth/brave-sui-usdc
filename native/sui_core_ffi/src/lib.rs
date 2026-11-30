@@ -22,11 +22,22 @@ pub const SUI_FFI_AMOUNT_TOO_SMALL: i32 = 3;
 pub const SUI_FFI_INVALID_SIGNATURE: i32 = 4;
 pub const SUI_FFI_BUFFER_TOO_SMALL: i32 = 5;
 pub const SUI_FFI_INTERNAL: i32 = 6;
+pub const SUI_FFI_ZERO_ADDRESS: i32 = 7;
+pub const SUI_FFI_SELF_TRANSFER: i32 = 8;
+pub const SUI_FFI_UNKNOWN_COIN_TYPE: i32 = 9;
+pub const SUI_FFI_INVALID_TARGET: i32 = 10;
+pub const SUI_FFI_GAS_BUDGET_TOO_HIGH: i32 = 11;
 
 pub const MAINNET_USDC_TYPE: &str =
     "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC";
+pub const TESTNET_USDC_TYPE: &str =
+    "0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC";
 pub const SEND_FUNDS_TARGET: &str = "0x2::balance::send_funds";
 pub const MIN_USDC_BASE_UNITS: u64 = 10_000;
+pub const USDC_SCALE: u64 = 1_000_000;
+pub const DEFAULT_MAX_GAS_BUDGET_MIST: u64 = 50_000_000;
+pub const FLAG_REJECT_SELF_TRANSFER: u32 = 1;
+pub const SUMMARY_BUFFER_LEN: usize = 1024;
 
 /// Official MystenLabs/nautilus weather `test_serde` / `test_verify_signature`
 /// vector (intent=0, timestamp_ms=1744038900000).
@@ -103,19 +114,131 @@ pub fn format_sui_address(bytes: &[u8; 32]) -> String {
 ///   sender: address     = 32 raw bytes
 ///   recipient: address  = 32 raw bytes
 ///   amount: u64         = little-endian base units
+pub fn official_usdc_type(coin_type: &str) -> Result<&'static str, i32> {
+    let trimmed = coin_type.trim();
+    if trimmed.is_empty() || trimmed == MAINNET_USDC_TYPE {
+        return Ok(MAINNET_USDC_TYPE);
+    }
+    if trimmed == TESTNET_USDC_TYPE {
+        return Ok(TESTNET_USDC_TYPE);
+    }
+    Err(SUI_FFI_UNKNOWN_COIN_TYPE)
+}
+
+pub fn official_send_funds_target(target: &str) -> Result<&'static str, i32> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed == SEND_FUNDS_TARGET {
+        return Ok(SEND_FUNDS_TARGET);
+    }
+    Err(SUI_FFI_INVALID_TARGET)
+}
+
+pub fn is_zero_sui_address(bytes: &[u8; 32]) -> bool {
+    bytes.iter().all(|b| *b == 0)
+}
+
+/// Format `units` as `"1.00 USDC"` / `"0.0125 USDC"` with integer math only.
+/// At least two fractional digits; trailing zeros beyond that are dropped.
+/// Writes UTF-8 without a trailing NUL and returns the byte count.
+pub fn format_usdc_amount(units: u64, out: &mut [u8]) -> Result<usize, i32> {
+    const SUFFIX: &[u8] = b" USDC";
+    let whole = units / USDC_SCALE;
+    let frac = units % USDC_SCALE;
+    let mut whole_buf = [0u8; 20];
+    let mut wlen = 0usize;
+    let mut n = whole;
+    if n == 0 {
+        whole_buf[0] = b'0';
+        wlen = 1;
+    } else {
+        while n > 0 {
+            whole_buf[wlen] = b'0' + (n % 10) as u8;
+            wlen += 1;
+            n /= 10;
+        }
+        whole_buf[..wlen].reverse();
+    }
+    let mut frac_digits = [b'0'; 6];
+    let mut f = frac;
+    for i in (0..6).rev() {
+        frac_digits[i] = b'0' + (f % 10) as u8;
+        f /= 10;
+    }
+    let mut frac_len = 6usize;
+    while frac_len > 2 && frac_digits[frac_len - 1] == b'0' {
+        frac_len -= 1;
+    }
+    let need = wlen + 1 + frac_len + SUFFIX.len();
+    if out.len() < need {
+        return Err(SUI_FFI_BUFFER_TOO_SMALL);
+    }
+    let mut i = 0usize;
+    out[i..i + wlen].copy_from_slice(&whole_buf[..wlen]);
+    i += wlen;
+    out[i] = b'.';
+    i += 1;
+    out[i..i + frac_len].copy_from_slice(&frac_digits[..frac_len]);
+    i += frac_len;
+    out[i..i + SUFFIX.len()].copy_from_slice(SUFFIX);
+    Ok(need)
+}
+
+pub fn format_usdc_amount_string(units: u64) -> String {
+    let mut buf = [0u8; 40];
+    let n = format_usdc_amount(units, &mut buf).expect("40-byte buffer holds any u64 USDC amount");
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+fn write_u64(mut value: u64, out: &mut [u8]) -> Result<usize, i32> {
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    if value == 0 {
+        if out.is_empty() {
+            return Err(SUI_FFI_BUFFER_TOO_SMALL);
+        }
+        out[0] = b'0';
+        return Ok(1);
+    }
+    while value > 0 {
+        tmp[n] = b'0' + (value % 10) as u8;
+        n += 1;
+        value /= 10;
+    }
+    if out.len() < n {
+        return Err(SUI_FFI_BUFFER_TOO_SMALL);
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i];
+    }
+    Ok(n)
+}
+
 pub fn build_gasless_usdc_send_intent(
     sender: &str,
     recipient: &str,
     amount: u64,
 ) -> Result<(Vec<u8>, [u8; 32]), i32> {
+    build_gasless_usdc_send_intent_with_coin(sender, recipient, amount, MAINNET_USDC_TYPE)
+}
+
+pub fn build_gasless_usdc_send_intent_with_coin(
+    sender: &str,
+    recipient: &str,
+    amount: u64,
+    coin_type: &str,
+) -> Result<(Vec<u8>, [u8; 32]), i32> {
     if amount < MIN_USDC_BASE_UNITS {
         return Err(SUI_FFI_AMOUNT_TOO_SMALL);
     }
+    let coin_type = official_usdc_type(coin_type)?;
     let sender = normalize_sui_address(sender)?;
     let recipient = normalize_sui_address(recipient)?;
+    if is_zero_sui_address(&sender) || is_zero_sui_address(&recipient) {
+        return Err(SUI_FFI_ZERO_ADDRESS);
+    }
     let mut bcs = Vec::new();
     bcs_string(SEND_FUNDS_TARGET, &mut bcs);
-    bcs_string(MAINNET_USDC_TYPE, &mut bcs);
+    bcs_string(coin_type, &mut bcs);
     bcs_address(&sender, &mut bcs);
     bcs_address(&recipient, &mut bcs);
     bcs_u64(amount, &mut bcs);
@@ -123,6 +246,167 @@ pub fn build_gasless_usdc_send_intent(
     let mut digest = [0u8; 32];
     digest.copy_from_slice(&digest_generic);
     Ok((bcs, digest))
+}
+
+#[derive(Debug, Clone)]
+pub struct GaslessUsdcTxInspection {
+    pub summary: String,
+    pub amount_display: String,
+    pub digest: [u8; 32],
+    pub sender: String,
+    pub recipient: String,
+    pub coin_type: &'static str,
+    pub target: &'static str,
+}
+
+pub fn inspect_gasless_usdc_tx(
+    sender: &str,
+    recipient: &str,
+    sponsor: Option<&str>,
+    amount: u64,
+    coin_type: &str,
+    target: &str,
+    gas_budget_mist: u64,
+    max_gas_budget_mist: u64,
+    flags: u32,
+) -> Result<GaslessUsdcTxInspection, i32> {
+    let mut summary = [0u8; SUMMARY_BUFFER_LEN];
+    let mut digest = [0u8; 32];
+    let mut written = 0usize;
+    inspect_gasless_usdc_tx_into(
+        sender,
+        recipient,
+        sponsor,
+        amount,
+        coin_type,
+        target,
+        gas_budget_mist,
+        max_gas_budget_mist,
+        flags,
+        &mut summary,
+        &mut written,
+        &mut digest,
+    )?;
+    let text = String::from_utf8_lossy(&summary[..written]).into_owned();
+    let amount_display = format_usdc_amount_string(amount);
+    let sender_n = format_sui_address(&normalize_sui_address(sender)?);
+    let recipient_n = format_sui_address(&normalize_sui_address(recipient)?);
+    Ok(GaslessUsdcTxInspection {
+        summary: text,
+        amount_display,
+        digest,
+        sender: sender_n,
+        recipient: recipient_n,
+        coin_type: official_usdc_type(coin_type)?,
+        target: official_send_funds_target(target)?,
+    })
+}
+
+fn inspect_gasless_usdc_tx_into(
+    sender: &str,
+    recipient: &str,
+    sponsor: Option<&str>,
+    amount: u64,
+    coin_type: &str,
+    target: &str,
+    gas_budget_mist: u64,
+    max_gas_budget_mist: u64,
+    flags: u32,
+    summary_out: &mut [u8],
+    written: &mut usize,
+    digest_out: &mut [u8; 32],
+) -> Result<(), i32> {
+    let target = official_send_funds_target(target)?;
+    let coin_type = official_usdc_type(coin_type)?;
+    if amount < MIN_USDC_BASE_UNITS {
+        return Err(SUI_FFI_AMOUNT_TOO_SMALL);
+    }
+    let cap = if max_gas_budget_mist == 0 {
+        DEFAULT_MAX_GAS_BUDGET_MIST
+    } else {
+        max_gas_budget_mist
+    };
+    if gas_budget_mist > cap {
+        return Err(SUI_FFI_GAS_BUDGET_TOO_HIGH);
+    }
+    let sender_bytes = normalize_sui_address(sender)?;
+    let recipient_bytes = normalize_sui_address(recipient)?;
+    if is_zero_sui_address(&sender_bytes) || is_zero_sui_address(&recipient_bytes) {
+        return Err(SUI_FFI_ZERO_ADDRESS);
+    }
+    if (flags & FLAG_REJECT_SELF_TRANSFER) != 0 && sender_bytes == recipient_bytes {
+        return Err(SUI_FFI_SELF_TRANSFER);
+    }
+    let sponsor_formatted = if let Some(s) = sponsor {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            let bytes = normalize_sui_address(trimmed)?;
+            if is_zero_sui_address(&bytes) {
+                return Err(SUI_FFI_ZERO_ADDRESS);
+            }
+            Some(format_sui_address(&bytes))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let (_, digest) = build_gasless_usdc_send_intent_with_coin(
+        sender,
+        recipient,
+        amount,
+        coin_type,
+    )?;
+    digest_out.copy_from_slice(&digest);
+
+    // Build the deterministic summary into a stack buffer, then copy.
+    let mut tmp = [0u8; SUMMARY_BUFFER_LEN - 1];
+    let mut i = 0usize;
+    let mut put = |chunk: &[u8], i: &mut usize| -> Result<(), i32> {
+        if *i + chunk.len() > tmp.len() {
+            return Err(SUI_FFI_BUFFER_TOO_SMALL);
+        }
+        tmp[*i..*i + chunk.len()].copy_from_slice(chunk);
+        *i += chunk.len();
+        Ok(())
+    };
+    put(b"Send ", &mut i)?;
+    let mut amt = [0u8; 40];
+    let amt_n = format_usdc_amount(amount, &mut amt)?;
+    put(&amt[..amt_n], &mut i)?;
+    put(b"\nTarget: ", &mut i)?;
+    put(target.as_bytes(), &mut i)?;
+    put(b"\nCoin: ", &mut i)?;
+    put(coin_type.as_bytes(), &mut i)?;
+    put(b"\nFrom: ", &mut i)?;
+    put(format_sui_address(&sender_bytes).as_bytes(), &mut i)?;
+    put(b"\nTo: ", &mut i)?;
+    put(format_sui_address(&recipient_bytes).as_bytes(), &mut i)?;
+    put(b"\nSponsor: ", &mut i)?;
+    if let Some(ref s) = sponsor_formatted {
+        put(s.as_bytes(), &mut i)?;
+    } else {
+        put(b"none", &mut i)?;
+    }
+    put(b"\nGas budget: ", &mut i)?;
+    let mut num = [0u8; 20];
+    let n = write_u64(gas_budget_mist, &mut num)?;
+    put(&num[..n], &mut i)?;
+    put(b" MIST (cap ", &mut i)?;
+    let n = write_u64(cap, &mut num)?;
+    put(&num[..n], &mut i)?;
+    put(b" MIST)\nNetwork fee: $0.00 (Gas Sponsored)\nPermission: Transfers exact USDC amount only -- no token approvals or object drainage", &mut i)?;
+
+    // Caller buffer must hold the summary plus a trailing NUL.
+    if summary_out.len() < i + 1 {
+        *written = i + 1;
+        return Err(SUI_FFI_BUFFER_TOO_SMALL);
+    }
+    summary_out[..i].copy_from_slice(&tmp[..i]);
+    summary_out[i] = 0;
+    *written = i;
+    Ok(())
 }
 
 /// Encode official Nautilus `IntentMessage { intent, timestamp_ms, data: T }`
@@ -390,6 +674,97 @@ pub extern "C" fn sui_decode_nautilus_intent_scope(
     })
 }
 
+
+fn cstr_opt<'a>(ptr: *const i8) -> Result<Option<&'a str>, i32> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    cstr(ptr).map(Some)
+}
+
+#[no_mangle]
+pub extern "C" fn sui_inspect_gasless_usdc_tx(
+    sender: *const i8,
+    recipient: *const i8,
+    sponsor: *const i8,
+    amount_base_units: u64,
+    coin_type: *const i8,
+    target: *const i8,
+    gas_budget_mist: u64,
+    max_gas_budget_mist: u64,
+    flags: u32,
+    summary_out: *mut i8,
+    summary_len: *mut usize,
+    digest_out: *mut u8,
+) -> i32 {
+    ffi_guard(|| {
+        let sender = match cstr(sender) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let recipient = match cstr(recipient) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let sponsor = match cstr_opt(sponsor) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let coin_type = match cstr_opt(coin_type) {
+            Ok(s) => s.unwrap_or(""),
+            Err(e) => return e,
+        };
+        let target = match cstr_opt(target) {
+            Ok(s) => s.unwrap_or(""),
+            Err(e) => return e,
+        };
+        if summary_len.is_null() {
+            return SUI_FFI_INVALID_ARGUMENT;
+        }
+        let available = if summary_out.is_null() {
+            0
+        } else {
+            unsafe { *summary_len }
+        };
+        // Use a stack scratch buffer so a too-small or null caller buffer can
+        // still report the required size after a successful inspection.
+        let mut scratch = [0u8; SUMMARY_BUFFER_LEN];
+        let mut written = 0usize;
+        let mut digest = [0u8; 32];
+        match inspect_gasless_usdc_tx_into(
+            sender,
+            recipient,
+            sponsor,
+            amount_base_units,
+            coin_type,
+            target,
+            gas_budget_mist,
+            max_gas_budget_mist,
+            flags,
+            &mut scratch,
+            &mut written,
+            &mut digest,
+        ) {
+            Ok(()) => {}
+            Err(e) => return e,
+        }
+        let needed = written + 1; // trailing NUL
+        unsafe {
+            *summary_len = needed;
+        }
+        if summary_out.is_null() || available < needed {
+            return SUI_FFI_BUFFER_TOO_SMALL;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(scratch.as_ptr(), summary_out as *mut u8, needed);
+            if !digest_out.is_null() {
+                std::ptr::copy_nonoverlapping(digest.as_ptr(), digest_out, 32);
+            }
+        }
+        SUI_FFI_OK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +926,207 @@ mod tests {
             decode_nautilus_intent_scope(&[]).unwrap_err(),
             SUI_FFI_INVALID_ARGUMENT
         );
+    }
+
+
+    #[test]
+    fn formats_usdc_amounts_with_integer_math() {
+        assert_eq!(format_usdc_amount_string(1_000_000), "1.00 USDC");
+        assert_eq!(format_usdc_amount_string(12_500), "0.0125 USDC");
+        assert_eq!(format_usdc_amount_string(10_000), "0.01 USDC");
+        assert_eq!(format_usdc_amount_string(1_010_001), "1.010001 USDC");
+        assert_eq!(format_usdc_amount_string(0), "0.00 USDC");
+        assert_eq!(format_usdc_amount_string(2_000_000), "2.00 USDC");
+    }
+
+    #[test]
+    fn inspects_canonical_mainnet_intent_and_matches_digest() {
+        let insp = inspect_gasless_usdc_tx(
+            "0x1",
+            "0x2",
+            None,
+            1_000_000,
+            MAINNET_USDC_TYPE,
+            SEND_FUNDS_TARGET,
+            0,
+            0,
+            FLAG_REJECT_SELF_TRANSFER,
+        )
+        .expect("canonical inspect");
+        assert_eq!(insp.amount_display, "1.00 USDC");
+        assert!(insp.summary.starts_with("Send 1.00 USDC"));
+        assert!(insp.summary.contains(SEND_FUNDS_TARGET));
+        assert!(insp.summary.contains(MAINNET_USDC_TYPE));
+        assert!(insp.summary.contains("$0.00 (Gas Sponsored)"));
+        assert!(insp.summary.contains("no token approvals or object drainage"));
+        let (_, digest) = build_gasless_usdc_send_intent("0x1", "0x2", 1_000_000).unwrap();
+        assert_eq!(insp.digest, digest);
+    }
+
+    #[test]
+    fn inspect_rejects_zero_self_unknown_coin_bad_target_and_gas_cap() {
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x0",
+                "0x2",
+                None,
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                SEND_FUNDS_TARGET,
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_ZERO_ADDRESS
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x1",
+                None,
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                SEND_FUNDS_TARGET,
+                0,
+                0,
+                FLAG_REJECT_SELF_TRANSFER,
+            )
+            .unwrap_err(),
+            SUI_FFI_SELF_TRANSFER
+        );
+        // Self-transfer is allowed when the flag is off.
+        inspect_gasless_usdc_tx(
+            "0x1",
+            "0x1",
+            None,
+            1_000_000,
+            MAINNET_USDC_TYPE,
+            SEND_FUNDS_TARGET,
+            0,
+            0,
+            0,
+        )
+        .expect("self-transfer allowed without the flag");
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                None,
+                1_000_000,
+                "0xevil::usdc::USDC",
+                SEND_FUNDS_TARGET,
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_UNKNOWN_COIN_TYPE
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                None,
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                "0x2::coin::approve",
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_INVALID_TARGET
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                None,
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                "0x2::transfer::public_transfer",
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_INVALID_TARGET
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                None,
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                SEND_FUNDS_TARGET,
+                50_000_001,
+                50_000_000,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_GAS_BUDGET_TOO_HIGH
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                Some("0x0"),
+                1_000_000,
+                MAINNET_USDC_TYPE,
+                SEND_FUNDS_TARGET,
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_ZERO_ADDRESS
+        );
+        assert_eq!(
+            inspect_gasless_usdc_tx(
+                "0x1",
+                "0x2",
+                None,
+                9_999,
+                MAINNET_USDC_TYPE,
+                SEND_FUNDS_TARGET,
+                0,
+                0,
+                0,
+            )
+            .unwrap_err(),
+            SUI_FFI_AMOUNT_TOO_SMALL
+        );
+        // Testnet official type is accepted and changes the digest.
+        let main = inspect_gasless_usdc_tx(
+            "0x1",
+            "0x2",
+            Some("0x3"),
+            12_500,
+            MAINNET_USDC_TYPE,
+            SEND_FUNDS_TARGET,
+            1_000,
+            50_000_000,
+            FLAG_REJECT_SELF_TRANSFER,
+        )
+        .unwrap();
+        let test = inspect_gasless_usdc_tx(
+            "0x1",
+            "0x2",
+            Some("0x3"),
+            12_500,
+            TESTNET_USDC_TYPE,
+            SEND_FUNDS_TARGET,
+            1_000,
+            50_000_000,
+            FLAG_REJECT_SELF_TRANSFER,
+        )
+        .unwrap();
+        assert_eq!(main.amount_display, "0.0125 USDC");
+        assert_ne!(main.digest, test.digest);
+        assert!(test.summary.contains(TESTNET_USDC_TYPE));
+        assert!(test.summary.contains("0x0000000000000000000000000000000000000000000000000000000000000003"));
     }
 
 }

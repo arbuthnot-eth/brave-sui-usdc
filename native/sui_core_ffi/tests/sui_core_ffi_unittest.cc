@@ -12,6 +12,7 @@
 using brave_wallet::sui::BuildGaslessUsdcSendIntent;
 using brave_wallet::sui::ByteView;
 using brave_wallet::sui::DecodeNautilusIntentScope;
+using brave_wallet::sui::InspectGaslessUsdcTx;
 using brave_wallet::sui::NormalizeAddress;
 using brave_wallet::sui::VerifyGaslessUsdcTransferBounds;
 using brave_wallet::sui::VerifyNautilusEnvelope;
@@ -235,6 +236,64 @@ void TestAdversarialFfi() {
             SUI_FFI_INVALID_ARGUMENT);
 }
 
+void TestInspect() {
+  const auto ok = InspectGaslessUsdcTx(
+      "0x1", "0x2", "", 1000000, "", "", 0, 0,
+      SUI_FFI_FLAG_REJECT_SELF_TRANSFER);
+  EXPECT_EQ(ok.status, SUI_FFI_OK);
+  EXPECT_TRUE(ok.summary.find("Send 1.00 USDC") == 0);
+  EXPECT_TRUE(ok.summary.find("0x2::balance::send_funds") != std::string::npos);
+  EXPECT_TRUE(ok.summary.find("$0.00 (Gas Sponsored)") != std::string::npos);
+  const auto built = BuildGaslessUsdcSendIntent("0x1", "0x2", 1000000);
+  EXPECT_TRUE(built.has_value());
+  if (built) EXPECT_EQ(ToHex(ok.digest), ToHex(built->digest));
+
+  const auto small = InspectGaslessUsdcTx(
+      "0x1", "0x2", "", 12500, "", "", 0, 0, SUI_FFI_FLAG_REJECT_SELF_TRANSFER);
+  EXPECT_EQ(small.status, SUI_FFI_OK);
+  EXPECT_TRUE(small.summary.find("Send 0.0125 USDC") == 0);
+
+  EXPECT_EQ(InspectGaslessUsdcTx("0x0", "0x2", "", 1000000, "", "", 0, 0, 0)
+                .status,
+            SUI_FFI_ZERO_ADDRESS);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x1", "", 1000000, "", "", 0, 0,
+                                 SUI_FFI_FLAG_REJECT_SELF_TRANSFER)
+                .status,
+            SUI_FFI_SELF_TRANSFER);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x2", "", 1000000, "0xevil::usdc::USDC",
+                                 "", 0, 0, 0)
+                .status,
+            SUI_FFI_UNKNOWN_COIN_TYPE);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x2", "", 1000000, "",
+                                 "0x2::coin::approve", 0, 0, 0)
+                .status,
+            SUI_FFI_INVALID_TARGET);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x2", "", 1000000, "", "", 50000001,
+                                 50000000, 0)
+                .status,
+            SUI_FFI_GAS_BUDGET_TOO_HIGH);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x2", "0x0", 1000000, "", "", 0, 0, 0)
+                .status,
+            SUI_FFI_ZERO_ADDRESS);
+  EXPECT_EQ(InspectGaslessUsdcTx("0x1", "0x2", "", 9999, "", "", 0, 0, 0)
+                .status,
+            SUI_FFI_AMOUNT_TOO_SMALL);
+
+  // Direct C ABI: null pointers and a too-small buffer must not crash.
+  size_t needed = 8;
+  char tiny[8];
+  uint8_t digest[32];
+  EXPECT_EQ(sui_inspect_gasless_usdc_tx("0x1", "0x2", nullptr, 1000000, nullptr,
+                                        nullptr, 0, 0, 0, tiny, &needed,
+                                        digest),
+            SUI_FFI_BUFFER_TOO_SMALL);
+  EXPECT_TRUE(needed > 8u);
+  EXPECT_EQ(sui_inspect_gasless_usdc_tx(nullptr, "0x2", nullptr, 1000000,
+                                        nullptr, nullptr, 0, 0, 0, tiny,
+                                        &needed, digest),
+            SUI_FFI_INVALID_ARGUMENT);
+}
+
 }  // namespace
 
 int main() {
@@ -242,7 +301,8 @@ int main() {
   RUN_TEST(TestGaslessIntent);
   RUN_TEST(TestNautilus);
   RUN_TEST(TestAdversarialFfi);
+  RUN_TEST(TestInspect);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "4 test cases.\n";
+            << "5 test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

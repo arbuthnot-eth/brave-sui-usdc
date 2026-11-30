@@ -41,6 +41,22 @@ export function formatUsdc(units: bigint, opts?: { minFractionDigits?: number })
   return negative ? `-${body}` : body;
 }
 
+/** Format base units as `"1.00 USDC"` / `"0.0125 USDC"` with integer math only.
+ *  At least two fractional digits; trailing zeros beyond that are dropped.
+ *  Matches `format_usdc_amount` in native/sui_core_ffi. */
+export function formatUsdcAmount(units: bigint): string {
+  const negative = units < 0n;
+  const value = negative ? -units : units;
+  const scale = 10n ** BigInt(USDC_DECIMALS);
+  const whole = value / scale;
+  let frac = (value % scale).toString().padStart(USDC_DECIMALS, '0');
+  while (frac.length > 2 && frac.endsWith('0')) {
+    frac = frac.slice(0, -1);
+  }
+  const body = `${whole}.${frac} USDC`;
+  return negative ? `-${body}` : body;
+}
+
 export function formatUsdcFixed(units: bigint, digits = 2): string {
   const negative = units < 0n;
   const value = negative ? -units : units;

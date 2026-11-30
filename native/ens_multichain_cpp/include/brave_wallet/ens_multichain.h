@@ -122,6 +122,51 @@ bool VerifyForwardReverseMatch(CoinType coin_type,
                                std::string_view reverse_address,
                                std::string_view forward_address);
 
+// ---- Display-name anti-spoofing (phishing / homoglyph / bidi) ----
+
+enum class NameDisplayStatus : uint8_t {
+  kValid = 0,
+  kPunycodeWarning = 1,  // contains an xn-- label; never silently trusted
+  kRejected = 2,
+};
+
+enum class NameRejectReason : uint8_t {
+  kNone = 0,
+  kEmpty = 1,
+  kWhitespace = 2,
+  kControlCharacter = 3,
+  kBidiOverride = 4,
+  kZeroWidth = 5,
+  kInvalidUtf8 = 6,
+  kEmptyLabel = 7,
+  kNonAscii = 8,
+  kMixedScript = 9,
+};
+
+struct NameDisplayResult {
+  NameDisplayStatus status = NameDisplayStatus::kRejected;
+  NameRejectReason reason = NameRejectReason::kEmpty;
+};
+
+// Rejects bidi overrides, zero-width / invisible characters, ASCII
+// controls, leading/trailing whitespace, empty labels, invalid UTF-8
+// (including overlong and truncated sequences), mixed-script labels,
+// and raw non-ASCII confusable characters. Punycode (`xn--`) labels
+// are accepted only with kPunycodeWarning so the UI never renders a
+// homoglyph as a trusted name.
+NameDisplayResult ValidateNameForDisplay(std::string_view name);
+
+enum class PoisoningRisk : uint8_t {
+  kNone = 0,
+  kHigh = 1,
+};
+
+// Classic lookalike address-poisoning: the candidate shares a 4+ hex
+// character prefix and a 4+ hex character suffix with `known_address`
+// (after an optional `0x`) while the middle bytes differ.
+PoisoningRisk DetectAddressPoisoning(std::string_view candidate,
+                                     std::string_view known_address);
+
 }  // namespace ens
 }  // namespace brave_wallet
 

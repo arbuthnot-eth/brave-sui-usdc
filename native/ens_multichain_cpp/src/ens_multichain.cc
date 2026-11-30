@@ -879,5 +879,234 @@ bool VerifyForwardReverseMatch(CoinType coin_type,
   return diff == 0;
 }
 
+namespace {
+
+// ---- UTF-8 + anti-spoofing ------------------------------------------------
+
+std::optional<char32_t> DecodeOneUtf8(std::string_view& s) {
+  if (s.empty()) return std::nullopt;
+  const auto b0 = static_cast<unsigned char>(s[0]);
+  size_t need = 0;
+  char32_t cp = 0;
+  char32_t min_cp = 0;
+  if (b0 < 0x80) {
+    need = 1;
+    cp = b0;
+    min_cp = 0;
+  } else if ((b0 & 0xE0) == 0xC0) {
+    need = 2;
+    cp = b0 & 0x1F;
+    min_cp = 0x80;
+  } else if ((b0 & 0xF0) == 0xE0) {
+    need = 3;
+    cp = b0 & 0x0F;
+    min_cp = 0x800;
+  } else if ((b0 & 0xF8) == 0xF0) {
+    need = 4;
+    cp = b0 & 0x07;
+    min_cp = 0x10000;
+  } else {
+    return std::nullopt;
+  }
+  if (s.size() < need) return std::nullopt;
+  for (size_t i = 1; i < need; ++i) {
+    const auto b = static_cast<unsigned char>(s[i]);
+    if ((b & 0xC0) != 0x80) return std::nullopt;
+    cp = (cp << 6) | (b & 0x3F);
+  }
+  if (cp < min_cp) return std::nullopt;  // overlong
+  if (cp > 0x10FFFF) return std::nullopt;
+  if (cp >= 0xD800 && cp <= 0xDFFF) return std::nullopt;  // UTF-16 surrogates
+  s.remove_prefix(need);
+  return cp;
+}
+
+bool IsAsciiSpace(char32_t cp) {
+  return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' ||
+         cp == '\v';
+}
+
+bool IsAsciiControl(char32_t cp) {
+  return cp <= 0x1F || cp == 0x7F;
+}
+
+bool IsBidiOverride(char32_t cp) {
+  return (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) ||
+         cp == 0x200E || cp == 0x200F;
+}
+
+bool IsZeroWidth(char32_t cp) {
+  return (cp >= 0x200B && cp <= 0x200D) || cp == 0xFEFF;
+}
+
+// Very small script classifier for mixed-script detection.
+enum class LetterScript { kNone, kLatin, kCyrillic, kGreek, kOther };
+
+LetterScript ScriptOf(char32_t cp) {
+  if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) {
+    return LetterScript::kLatin;
+  }
+  if (cp >= 0x0400 && cp <= 0x04FF) return LetterScript::kCyrillic;
+  if (cp >= 0x0370 && cp <= 0x03FF) return LetterScript::kGreek;
+  // Other alphabetic ranges we treat as a single "other" script bucket.
+  if (cp > 0x7F && ((cp >= 0x00C0 && cp <= 0x024F) || cp >= 0x0500)) {
+    return LetterScript::kOther;
+  }
+  return LetterScript::kNone;
+}
+
+bool IsPunycodeLabel(std::string_view label) {
+  if (label.size() < 4) return false;
+  auto lower = [](char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  };
+  return lower(label[0]) == 'x' && lower(label[1]) == 'n' && label[2] == '-' &&
+         label[3] == '-';
+}
+
+}  // namespace
+
+NameDisplayResult ValidateNameForDisplay(std::string_view name) {
+  NameDisplayResult out;
+  if (name.empty()) {
+    out.status = NameDisplayStatus::kRejected;
+    out.reason = NameRejectReason::kEmpty;
+    return out;
+  }
+  if (IsAsciiSpace(static_cast<unsigned char>(name.front())) ||
+      IsAsciiSpace(static_cast<unsigned char>(name.back()))) {
+    out.status = NameDisplayStatus::kRejected;
+    out.reason = NameRejectReason::kWhitespace;
+    return out;
+  }
+
+  std::string_view cursor = name;
+  std::u32string cps;
+  cps.reserve(name.size());
+  while (!cursor.empty()) {
+    auto cp = DecodeOneUtf8(cursor);
+    if (!cp) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kInvalidUtf8;
+      return out;
+    }
+    if (IsBidiOverride(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kBidiOverride;
+      return out;
+    }
+    if (IsZeroWidth(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kZeroWidth;
+      return out;
+    }
+    if (IsAsciiControl(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kControlCharacter;
+      return out;
+    }
+    if (IsAsciiSpace(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kWhitespace;
+      return out;
+    }
+    cps.push_back(*cp);
+  }
+
+  bool punycode = false;
+  LetterScript script = LetterScript::kNone;
+  bool in_label = false;
+  bool label_non_ascii = false;
+  std::string current_label;
+  auto finish_label = [&]() -> std::optional<NameRejectReason> {
+    if (!in_label || (current_label.empty() && !label_non_ascii)) {
+      return NameRejectReason::kEmptyLabel;
+    }
+    if (label_non_ascii) return NameRejectReason::kNonAscii;
+    if (IsPunycodeLabel(current_label)) punycode = true;
+    return std::nullopt;
+  };
+
+  for (char32_t cp : cps) {
+    if (cp == '.' || cp == '/') {
+      if (auto err = finish_label()) {
+        out.status = NameDisplayStatus::kRejected;
+        out.reason = *err;
+        return out;
+      }
+      current_label.clear();
+      in_label = false;
+      label_non_ascii = false;
+      script = LetterScript::kNone;
+      continue;
+    }
+    in_label = true;
+    const auto sc = ScriptOf(cp);
+    if (sc != LetterScript::kNone) {
+      if (script != LetterScript::kNone && script != sc) {
+        out.status = NameDisplayStatus::kRejected;
+        out.reason = NameRejectReason::kMixedScript;
+        return out;
+      }
+      script = sc;
+    }
+    if (cp > 0x7F) {
+      label_non_ascii = true;
+    } else {
+      current_label.push_back(static_cast<char>(cp));
+    }
+  }
+  if (auto err = finish_label()) {
+    out.status = NameDisplayStatus::kRejected;
+    out.reason = *err;
+    return out;
+  }
+  out.status =
+      punycode ? NameDisplayStatus::kPunycodeWarning : NameDisplayStatus::kValid;
+  out.reason = NameRejectReason::kNone;
+  return out;
+}
+
+std::optional<std::string> HexBody(std::string_view address) {
+  size_t start = 0;
+  size_t end = address.size();
+  while (start < end &&
+         std::isspace(static_cast<unsigned char>(address[start])))
+    ++start;
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(address[end - 1])))
+    --end;
+  std::string body(address.substr(start, end - start));
+  if (body.size() >= 2 && body[0] == '0' &&
+      (body[1] == 'x' || body[1] == 'X')) {
+    body.erase(0, 2);
+  }
+  if (body.size() < 8 || body.size() % 2 != 0) return std::nullopt;
+  for (char& c : body) {
+    if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return std::nullopt;
+    }
+  }
+  return body;
+}
+
+PoisoningRisk DetectAddressPoisoning(std::string_view candidate,
+                                     std::string_view known_address) {
+  auto a = HexBody(candidate);
+  auto b = HexBody(known_address);
+  if (!a || !b) return PoisoningRisk::kNone;
+  if (a->size() != b->size()) return PoisoningRisk::kNone;
+  if (*a == *b) return PoisoningRisk::kNone;
+  constexpr size_t kAffix = 4;
+  if (a->size() < 2 * kAffix) return PoisoningRisk::kNone;
+  if (a->compare(0, kAffix, *b, 0, kAffix) == 0 &&
+      a->compare(a->size() - kAffix, kAffix, *b, b->size() - kAffix, kAffix) ==
+          0) {
+    return PoisoningRisk::kHigh;
+  }
+  return PoisoningRisk::kNone;
+}
+
 }  // namespace ens
 }  // namespace brave_wallet
