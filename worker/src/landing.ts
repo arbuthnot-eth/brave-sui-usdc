@@ -1,6 +1,187 @@
 /** Flagship Brave Shield Agents landing + live sandbox. No external CDNs. */
 
-export const SHIELD_CONSOLE_JS = '\n(() => {\n  const $ = (id) => document.getElementById(id);\n\n  const PRESETS = {\n    safe: {\n      label: "Safe Zero-Fee USDC Payment",\n      body: {\n        sender: "0x1",\n        recipient: "0x2",\n        amountBaseUnits: "1000000",\n        network: "mainnet",\n        firewallPolicy: {\n          firstTimeRecipient: false,\n          trustedRecipients: ["0x2"],\n          perTxCapBaseUnits: "50000000",\n          dailyCapBaseUnits: "200000000",\n          dailySpentBaseUnits: "0"\n        }\n      }\n    },\n    poison: {\n      label: "Address Poisoning / Homoglyph Spoof",\n      body: {\n        sender: "0x1",\n        recipient: "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789",\n        amountBaseUnits: "1000000",\n        network: "mainnet",\n        knownAddresses: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],\n        firewallPolicy: {\n          firstTimeRecipient: true,\n          trustedRecipients: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],\n          perTxCapBaseUnits: "50000000",\n          dailyCapBaseUnits: "200000000",\n          dailySpentBaseUnits: "0"\n        }\n      }\n    },\n    oversized: {\n      label: "Oversized Unapproved Agent Spend",\n      body: {\n        sender: "0x1",\n        recipient: "0x2",\n        amountBaseUnits: "500000000",\n        network: "mainnet",\n        firewallPolicy: {\n          firstTimeRecipient: true,\n          trustedRecipients: [],\n          perTxCapBaseUnits: "50000000",\n          dailyCapBaseUnits: "200000000",\n          dailySpentBaseUnits: "0"\n        }\n      }\n    }\n  };\n\n  const setText = (id, value) => {\n    const el = $(id);\n    if (el) el.textContent = value;\n  };\n\n  const pill = (label, on) => {\n    const span = document.createElement("span");\n    span.className = "pill " + (on ? "on" : "off");\n    span.textContent = label + (on ? " on" : " off");\n    return span;\n  };\n\n  const row = (label, value) => {\n    const div = document.createElement("div");\n    div.className = "tel-row";\n    const k = document.createElement("span");\n    k.className = "k";\n    k.textContent = label;\n    const v = document.createElement("span");\n    v.className = "v";\n    v.textContent = value;\n    div.append(k, v);\n    return div;\n  };\n\n  async function loadTelemetry() {\n    const grid = $("tel-grid");\n    const flagsEl = $("tel-flags");\n    const modelsEl = $("tel-models");\n    const statusEl = $("tel-status");\n    statusEl.textContent = "fetching edge telemetry…";\n    try {\n      const [edgeRes, sloRes, flagsRes, modelsRes] = await Promise.all([\n        fetch("/api/cf/edge-status"),\n        fetch("/api/v1/slo"),\n        fetch("/api/v1/flags"),\n        fetch("/api/v1/models")\n      ]);\n      if (![edgeRes, sloRes, flagsRes, modelsRes].every((r) => r.ok)) {\n        throw new Error("One or more telemetry endpoints returned a non-OK status.");\n      }\n      const edge = await edgeRes.json();\n      const slo = await sloRes.json();\n      const flags = await flagsRes.json();\n      const models = await modelsRes.json();\n\n      grid.replaceChildren(\n        row("product", String(edge.name ?? "Atlas")),\n        row("service", String(edge.service ?? "atlas")),\n        row("colo", String(edge.colo ?? edge.edgeColo ?? "n/a")),\n        row("Workers AI", edge.workersAi ? "bound" : "unbound"),\n        row("SQLite DO", (edge.sqliteHealthy || edge.durableObjects) ? "attached" : "fallback"),\n        row("alarms", edge.alarms ? "yes" : "no"),\n        row("KV", edge.kv ? "bound" : "unbound"),\n        row("availability SLI", String(slo?.slos?.availability?.sli ?? slo?.slos?.availability?.current ?? "n/a")),\n        row("availability target", String(slo?.slos?.availability?.target ?? "0.999")),\n        row("p95 latency ms", String(slo?.slos?.latencyP95Ms?.sli ?? slo?.slos?.latencyP95Ms?.current ?? "n/a")),\n        row("p95 target ms", String(slo?.slos?.latencyP95Ms?.target ?? "250")),\n        row("SLO meeting", slo?.slos?.availability?.meeting && slo?.slos?.latencyP95Ms?.meeting ? "yes" : "check")\n      );\n\n      flagsEl.replaceChildren();\n      const flagList = Array.isArray(flags.flags) ? flags.flags : [];\n      for (const flag of flagList) {\n        const enabled = flag.enabled !== false && flag.on !== false && flag.value !== false;\n        flagsEl.append(pill(flag.key ?? flag.name ?? "flag", enabled));\n      }\n\n      modelsEl.replaceChildren();\n      const list = models.data ?? models.models ?? [];\n      if (!Array.isArray(list) || list.length === 0) {\n        const empty = document.createElement("span");\n        empty.className = "muted";\n        empty.textContent = "No open-weights hosts registered yet. Workers AI catalog still reports on edge-status.";\n        modelsEl.append(empty);\n        const catalog = Array.isArray(edge.googleGemmaModels) ? edge.googleGemmaModels : [];\n        for (const model of catalog.slice(0, 4)) {\n          modelsEl.append(pill(model.id ?? String(model), true));\n        }\n      } else {\n        for (const model of list.slice(0, 8)) {\n          modelsEl.append(pill(model.id ?? model.model ?? String(model), true));\n        }\n      }\n\n      const live = $("live-pill");\n      if (live) {\n        live.textContent = "EDGE LIVE · " + String(edge.colo ?? edge.edgeColo ?? "atlas");\n        live.classList.add("ok");\n      }\n      statusEl.textContent = "telemetry refreshed " + new Date().toLocaleTimeString();\n    } catch (err) {\n      statusEl.textContent = err instanceof Error ? err.message : "Telemetry failed.";\n    }\n  }\n\n  function verdictClass(verdict) {\n    if (verdict === "allow") return "allow";\n    if (verdict === "require-step-up") return "stepup";\n    return "block";\n  }\n\n  function pretty(value) {\n    try { return JSON.stringify(value, null, 2); } catch { return String(value); }\n  }\n\n  async function runInspect(presetKey) {\n    const preset = PRESETS[presetKey];\n    const out = $("inspect-out");\n    const meta = $("inspect-meta");\n    const rules = $("inspect-rules");\n    const bar = $("risk-bar");\n    setText("inspect-preset", preset.label);\n    setText("inspect-status", "posting to POST /api/tx/inspect…");\n    $("verdict-badge").textContent = "…";\n    $("verdict-badge").className = "verdict";\n    $("risk-num").textContent = "—";\n    bar.style.width = "0%";\n    rules.replaceChildren();\n    out.textContent = "";\n    try {\n      const res = await fetch("/api/tx/inspect", {\n        method: "POST",\n        headers: { "content-type": "application/json" },\n        body: JSON.stringify(preset.body)\n      });\n      const data = await res.json();\n      const verdict = data.verdict ?? (data.ok ? "allow" : "block");\n      const score = typeof data.riskScore === "number" ? data.riskScore : (data.ok ? 8 : 90);\n      $("verdict-badge").textContent = String(verdict).replace("-", " ").toUpperCase();\n      $("verdict-badge").className = "verdict " + verdictClass(verdict);\n      $("risk-num").textContent = String(score);\n      bar.style.width = Math.max(0, Math.min(100, score)) + "%";\n      bar.className = "risk-fill " + verdictClass(verdict);\n      const labels = data.firewall?.labels ?? [];\n      if (!data.ok && data.code) labels.unshift("Inspect: " + data.code);\n      if (labels.length === 0) {\n        const li = document.createElement("li");\n        li.textContent = "No firewall rules triggered.";\n        rules.append(li);\n      } else {\n        for (const label of labels) {\n          const li = document.createElement("li");\n          li.textContent = label;\n          rules.append(li);\n        }\n      }\n      const approval = data.humanApprovalRequired === true || data.humanApproval?.required === true;\n      setText(\n        "inspect-approval",\n        approval\n          ? (data.humanApproval?.reason ?? "Human confirmation sheet required — this Worker never auto-signs USDC transfers.")\n          : "Unexpected: human approval should always be required."\n      );\n      $("inspect-approval").className = "approval on";\n      setText("inspect-status", "HTTP " + res.status + " · " + (data.ok ? "preview ready" : data.error || "blocked"));\n      meta.replaceChildren(\n        row("HTTP", String(res.status)),\n        row("ok", String(Boolean(data.ok))),\n        row("code", data.code ?? (data.ok ? "OK" : "—")),\n        row("amount", data.preview?.amount ?? String(preset.body.amountBaseUnits) + " base units"),\n        row("target", data.preview?.target ?? preset.body.target ?? "0x2::balance::send_funds"),\n        row("network fee", data.preview?.networkFee ?? "$0.00 (Gas Sponsored)"),\n        row("digest", data.preview?.digest ?? "n/a")\n      );\n      out.textContent = pretty(data);\n    } catch (err) {\n      setText("inspect-status", err instanceof Error ? err.message : "Inspect failed.");\n    }\n  }\n\n  document.querySelectorAll("[data-preset]").forEach((btn) => {\n    btn.addEventListener("click", () => {\n      const key = btn.getAttribute("data-preset");\n      if (key) void runInspect(key);\n    });\n  });\n  $("tel-refresh")?.addEventListener("click", () => { void loadTelemetry(); });\n  void loadTelemetry();\n})();\n';
+export const SHIELD_CONSOLE_JS = `(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const PRESETS = {
+    safe: {
+      body: {
+        sender: "0x1",
+        recipient: "0x2",
+        amountBaseUnits: "1000000",
+        network: "mainnet",
+        firewallPolicy: {
+          firstTimeRecipient: false,
+          trustedRecipients: ["0x2"],
+          perTxCapBaseUnits: "50000000",
+          dailyCapBaseUnits: "200000000",
+          dailySpentBaseUnits: "0"
+        }
+      }
+    },
+    poison: {
+      body: {
+        sender: "0x1",
+        recipient: "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789",
+        amountBaseUnits: "1000000",
+        network: "mainnet",
+        knownAddresses: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],
+        firewallPolicy: {
+          firstTimeRecipient: true,
+          trustedRecipients: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],
+          perTxCapBaseUnits: "50000000",
+          dailyCapBaseUnits: "200000000",
+          dailySpentBaseUnits: "0"
+        }
+      }
+    },
+    oversized: {
+      body: {
+        sender: "0x1",
+        recipient: "0x2",
+        amountBaseUnits: "500000000",
+        network: "mainnet",
+        firewallPolicy: {
+          firstTimeRecipient: true,
+          trustedRecipients: [],
+          perTxCapBaseUnits: "50000000",
+          dailyCapBaseUnits: "200000000",
+          dailySpentBaseUnits: "0"
+        }
+      }
+    }
+  };
+
+  const REASONS = {
+    ADDRESS_POISONING: "The recipient looks like a known address — possible address poisoning.",
+    NAME_REJECTED: "The recipient name failed an anti-spoofing check.",
+    INVALID_TARGET: "Only a direct USDC transfer is allowed.",
+    "Address-poisoning lookalike": "The recipient looks like a known address — possible address poisoning.",
+    "Over per-transaction cap": "This amount is over the per-transaction cap.",
+    "Daily cap exceeded": "This amount would exceed the daily spend cap.",
+    "First-time recipient": "This is a first-time recipient.",
+    "Invalid Move target": "Only a direct USDC transfer is allowed."
+  };
+
+  let selected = "safe";
+
+  const setText = (id, value) => {
+    const el = $(id);
+    if (el) el.textContent = value;
+  };
+
+  async function loadStatus() {
+    try {
+      const res = await fetch("/api/cf/edge-status");
+      if (!res.ok) throw new Error("status");
+      const edge = await res.json();
+      const colo = edge.colo || edge.edgeColo || "edge";
+      const healthy = edge.ok !== false && (edge.sqliteHealthy || edge.durableObjects) && edge.kv !== false;
+      const pill = $("edge-status");
+      if (!pill) return;
+      pill.dataset.state = healthy ? "ok" : "warn";
+      setText("edge-status-label", "Edge · " + colo + " · " + (healthy ? "Healthy" : "Degraded"));
+    } catch {
+      const pill = $("edge-status");
+      if (pill) pill.dataset.state = "warn";
+      setText("edge-status-label", "Edge · unreachable");
+    }
+  }
+
+  function plainReasons(data) {
+    const out = [];
+    const seen = new Set();
+    const add = (text) => {
+      if (!text || seen.has(text)) return;
+      seen.add(text);
+      out.push(text);
+    };
+    if (!data.ok && data.code && REASONS[data.code]) add(REASONS[data.code]);
+    for (const label of data.firewall && data.firewall.labels ? data.firewall.labels : []) {
+      add(REASONS[label] || label);
+    }
+    if (out.length === 0) {
+      add(data.ok ? "This looks like a standard zero-fee USDC payment." : (data.error || "This transfer was rejected."));
+    }
+    return out.slice(0, 2);
+  }
+
+  function verdictLabel(verdict) {
+    if (verdict === "allow") return "Allow";
+    if (verdict === "require-step-up") return "Review";
+    return "Block";
+  }
+
+  async function runInspect() {
+    const preset = PRESETS[selected];
+    const btn = $("inspect-btn");
+    const result = $("result");
+    const raw = $("inspect-raw");
+    if (btn) btn.disabled = true;
+    setText("inspect-btn-label", "Inspecting…");
+    try {
+      const res = await fetch("/api/tx/inspect", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(preset.body)
+      });
+      const data = await res.json();
+      const verdict = data.verdict || (data.ok ? "allow" : "block");
+      const score = typeof data.riskScore === "number" ? data.riskScore : (data.ok ? 8 : 90);
+      result.hidden = false;
+      result.dataset.verdict = verdict;
+      setText("verdict-badge", verdictLabel(verdict));
+      setText("risk-num", String(score));
+      const bar = $("risk-bar");
+      if (bar) bar.style.width = Math.max(4, Math.min(100, score)) + "%";
+      const list = $("reason-list");
+      if (list) {
+        list.replaceChildren();
+        for (const reason of plainReasons(data)) {
+          const li = document.createElement("li");
+          li.textContent = reason;
+          list.append(li);
+        }
+      }
+      setText(
+        "approval-note",
+        (data.humanApproval && data.humanApproval.reason) ||
+          "Human approval required. This Worker never auto-signs USDC transfers."
+      );
+      if (raw) raw.textContent = JSON.stringify(data, null, 2);
+    } catch (err) {
+      result.hidden = false;
+      result.dataset.verdict = "block";
+      setText("verdict-badge", "Error");
+      setText("risk-num", "—");
+      const list = $("reason-list");
+      if (list) {
+        list.replaceChildren();
+        const li = document.createElement("li");
+        li.textContent = err instanceof Error ? err.message : "Inspection failed.";
+        list.append(li);
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+      setText("inspect-btn-label", "Inspect");
+    }
+  }
+
+  document.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selected = btn.getAttribute("data-preset") || "safe";
+      document.querySelectorAll("[data-preset]").forEach((other) => {
+        const on = other === btn;
+        other.classList.toggle("is-active", on);
+        other.setAttribute("aria-selected", on ? "true" : "false");
+      });
+    });
+  });
+
+  $("inspect-btn")?.addEventListener("click", () => { void runInspect(); });
+  void loadStatus();
+})();
+`;
 
 export const LANDING_HEADERS: Record<string, string> = {
   'content-type': 'text/html; charset=utf-8',
@@ -27,7 +208,345 @@ export const SHIELD_CONSOLE_HEADERS: Record<string, string> = {
 };
 
 export function braveShieldAgentsLandingHtml(): string {
-  return '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <meta name="description" content="Brave Shield Agents — browser-native privacy and wallet-firewall shields for autonomous AI agents. Zero-fee Sui USDC, x402 micro-payments, and human-approved confirmation sheets." />\n  <title>Brave Shield Agents</title>\n  <style>\n:root {\n  color-scheme: dark;\n  --bg: #0a0a0c;\n  --panel: #141417;\n  --panel-2: #1b1b20;\n  --line: rgba(255,255,255,.08);\n  --text: #f4f2ef;\n  --muted: #9a958e;\n  --orange: #fb542b;\n  --orange-2: #ff7a3d;\n  --mint: #3ee0b0;\n  --warn: #ffb020;\n  --danger: #ff6b7a;\n  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  --sans: "Segoe UI", "SF Pro Display", system-ui, sans-serif;\n}\n* { box-sizing: border-box; }\nhtml, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }\nbody {\n  min-height: 100vh;\n  background:\n    radial-gradient(900px 420px at 12% -10%, rgba(251,84,43,.22), transparent 55%),\n    radial-gradient(700px 360px at 100% 0%, rgba(255,122,61,.10), transparent 50%),\n    var(--bg);\n}\na { color: var(--orange-2); text-decoration: none; }\na:hover { text-decoration: underline; }\n.wrap { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }\nheader.nav {\n  position: sticky; top: 0; z-index: 5;\n  backdrop-filter: blur(16px);\n  background: rgba(10,10,12,.72);\n  border-bottom: 1px solid var(--line);\n}\n.nav-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }\n.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.03em; }\n.brand svg { display: block; }\n.live-pill {\n  font-family: var(--mono); font-size: 11px; letter-spacing: .04em;\n  border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; color: var(--muted);\n}\n.live-pill.ok { color: var(--mint); border-color: rgba(62,224,176,.35); }\n.hero { padding: 64px 0 36px; }\n.kicker { font-family: var(--mono); font-size: 12px; color: var(--orange-2); letter-spacing: .12em; text-transform: uppercase; margin: 0 0 14px; }\nh1 { margin: 0 0 16px; font-size: clamp(36px, 6vw, 64px); letter-spacing: -.05em; line-height: .95; }\n.hero p.lead { max-width: 68ch; color: var(--muted); font-size: 18px; line-height: 1.6; margin: 0 0 24px; }\n.cta { display: flex; flex-wrap: wrap; gap: 10px; }\n.btn {\n  appearance: none; border: 0; cursor: pointer; font: inherit; font-weight: 650;\n  border-radius: 14px; padding: 12px 16px; color: #fff;\n  background: linear-gradient(180deg, var(--orange-2), var(--orange));\n}\n.btn.secondary, .btn-secondary {\n  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);\n}\n.grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 14px; padding-bottom: 36px; }\n.card {\n  background: linear-gradient(180deg, var(--panel-2), var(--panel));\n  border: 1px solid var(--line); border-radius: 20px; padding: 18px 18px 16px;\n}\n.card h3 { margin: 0 0 8px; font-size: 16px; letter-spacing: -.02em; }\n.card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }\n.console { margin: 8px 0 48px; border: 1px solid var(--line); border-radius: 24px; overflow: hidden; background: rgba(20,20,23,.88); }\n.console-head { display: flex; justify-content: space-between; align-items: end; gap: 12px; padding: 22px 22px 14px; border-bottom: 1px solid var(--line); }\n.console-head h2 { margin: 0; font-size: 22px; letter-spacing: -.03em; }\n.console-head p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }\n.console-body { display: grid; grid-template-columns: 1fr 1fr; min-height: 420px; }\n.pane { padding: 18px 20px 22px; }\n.pane + .pane { border-left: 1px solid var(--line); }\n.pane h3 { margin: 0 0 12px; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }\n.tel-grid { display: grid; gap: 0; font-family: var(--mono); font-size: 12px; }\n.tel-row { display: grid; grid-template-columns: 150px minmax(0,1fr); gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }\n.tel-row:first-child { border-top: 0; }\n.tel-row .k { color: var(--muted); }\n.tel-row .v { overflow-wrap: anywhere; }\n.pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }\n.pill { font-family: var(--mono); font-size: 11px; border-radius: 999px; padding: 4px 8px; border: 1px solid var(--line); color: var(--muted); }\n.pill.on { color: var(--mint); border-color: rgba(62,224,176,.3); background: rgba(62,224,176,.08); }\n.pill.off { color: var(--danger); border-color: rgba(255,107,122,.28); }\n.status, .muted { color: var(--muted); font-size: 12px; font-family: var(--mono); }\n.presets { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }\n.presets button { text-align: left; }\n.verdict-row { display: flex; align-items: center; gap: 12px; margin: 8px 0 14px; }\n.verdict { font-family: var(--mono); font-weight: 700; letter-spacing: .08em; border-radius: 999px; padding: 6px 10px; border: 1px solid var(--line); color: var(--muted); }\n.verdict.allow { color: var(--mint); border-color: rgba(62,224,176,.35); background: rgba(62,224,176,.08); }\n.verdict.stepup { color: var(--warn); border-color: rgba(255,176,32,.4); background: rgba(255,176,32,.1); }\n.verdict.block { color: var(--danger); border-color: rgba(255,107,122,.4); background: rgba(255,107,122,.1); }\n.risk { flex: 1; }\n.risk-scale { height: 8px; border-radius: 99px; background: #2a2a30; overflow: hidden; margin-top: 6px; }\n.risk-fill { height: 100%; width: 0; background: var(--mint); transition: width .25s ease; }\n.risk-fill.stepup { background: var(--warn); }\n.risk-fill.block { background: var(--danger); }\n#risk-num { font-family: var(--mono); font-size: 20px; font-weight: 700; }\n.approval { margin: 12px 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.45; }\n.approval.on { border-color: rgba(255,176,32,.35); color: var(--text); background: rgba(255,176,32,.08); }\n#inspect-rules { margin: 0 0 14px; padding-left: 18px; color: var(--text); font-size: 13px; }\npre.out {\n  margin: 0; max-height: 220px; overflow: auto; padding: 12px;\n  background: #0c0c0f; border: 1px solid var(--line); border-radius: 12px;\n  font-family: var(--mono); font-size: 11px; line-height: 1.45; color: #d7d2cb;\n}\n.links { display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 0 0 64px; font-family: var(--mono); font-size: 12px; }\nfooter { border-top: 1px solid var(--line); padding: 24px 0 40px; color: var(--muted); font-size: 13px; }\n@media (max-width: 880px) {\n  .grid, .console-body { grid-template-columns: 1fr; }\n  .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }\n  .hero { padding-top: 36px; }\n}\n</style>\n</head>\n<body>\n  <header class="nav">\n    <div class="wrap nav-inner">\n      <div class="brand">\n        <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">\n          <path fill="#fb542b" d="M16 2l12 5v9c0 8.2-5.4 14.3-12 16.8C9.4 30.3 4 24.2 4 16V7l12-5z"/>\n          <path fill="#0a0a0c" d="M16 8.2l6.5 2.4v5.1c0 4.3-2.8 7.5-6.5 8.8-3.7-1.3-6.5-4.5-6.5-8.8v-5.1L16 8.2z"/>\n          <path fill="#ff7a3d" d="M14.6 16.7l-2.1-2.1-1.5 1.5 3.6 3.6 6.1-6.1-1.5-1.5z"/>\n        </svg>\n        Brave Shield Agents\n      </div>\n      <div id="live-pill" class="live-pill">EDGE STANDBY</div>\n    </div>\n  </header>\n\n  <main class="wrap">\n    <section class="hero">\n      <p class="kicker">Browser-native shields for autonomous agents</p>\n      <h1>Brave Shield Agents</h1>\n      <p class="lead">Privacy and wallet-firewall shields for autonomous AI agents — zero-fee Sui USDC sponsored transactions and x402 micro-payments, C++20/Rust FFI homoglyph and address-poisoning protection, a Cloudflare SQLite Durable Object lease and audit ledger, Workers AI policy inspection, and nine MCP tools. Humans keep the keys. Nothing is auto-signed.</p>\n      <div class="cta">\n        <a class="btn" href="#live-console">Open Live Shield Console</a>\n        <a class="btn secondary" href="/waap-bridge">Sign in on the WaaP bridge</a>\n      </div>\n    </section>\n\n    <section class="grid" aria-label="Product capabilities">\n      <article class="card"><h3>Zero-fee Sui USDC</h3><p>Protocol-level gasless <code>0x2::balance::send_funds</code> for Circle USDC, plus x402 exact-scheme micro-payments. Network fee stays $0.00 (gas sponsored).</p></article>\n      <article class="card"><h3>Wallet firewall</h3><p>C++20 and Rust FFI twins catch homoglyph spoofs, bidi overrides, and address poisoning before a confirmation sheet can be approved.</p></article>\n      <article class="card"><h3>SQLite Durable Objects</h3><p>Atlas keeps leases, x402 receipts, tank ledger, firewall audit, and feature flags on a strongly consistent SQLite DO with alarms.</p></article>\n      <article class="card"><h3>Workers AI policy</h3><p>ToS-compliant inspection uses Workers AI and open-weights engines only. Official API keys stay BYO and on-device. Consumer subscriptions are never proxied.</p></article>\n      <article class="card"><h3>Nine MCP tools</h3><p>Cursor, Claude, and other official clients can draft, quote, and look up — never auto-sign — through <code>POST /api/mcp</code>.</p></article>\n      <article class="card"><h3>Human confirmation</h3><p>Every USDC transfer still requires a human-approved confirmation sheet. Scoped strawman agents act only inside a budget you already signed.</p></article>\n    </section>\n\n    <section class="console" id="live-console">\n      <div class="console-head">\n        <div>\n          <h2>Live Shield Console</h2>\n          <p>Live edge telemetry and a wallet-firewall tester running against this Worker. No external CDNs — designed to stay fast with Brave Shields on Strict.</p>\n        </div>\n        <button type="button" class="btn secondary" id="tel-refresh">Refresh telemetry</button>\n      </div>\n      <div class="console-body">\n        <div class="pane">\n          <h3>Live Edge Telemetry</h3>\n          <div id="tel-grid" class="tel-grid"></div>\n          <div id="tel-flags" class="pills" aria-label="Feature flags"></div>\n          <div id="tel-models" class="pills" aria-label="Models"></div>\n          <p id="tel-status" class="status">waiting…</p>\n        </div>\n        <div class="pane">\n          <h3>Wallet Firewall &amp; Tx Inspector</h3>\n          <div class="presets">\n            <button type="button" class="btn" data-preset="safe">Safe Zero-Fee USDC Payment</button>\n            <button type="button" class="btn secondary" data-preset="poison">Address Poisoning / Homoglyph Spoof</button>\n            <button type="button" class="btn secondary" data-preset="oversized">Oversized Unapproved Agent Spend</button>\n          </div>\n          <p class="status" id="inspect-preset">Choose a preset to post to <code>POST /api/tx/inspect</code>.</p>\n          <div class="verdict-row">\n            <span id="verdict-badge" class="verdict">IDLE</span>\n            <div class="risk">\n              <div><span class="muted">Risk score</span> <span id="risk-num">—</span></div>\n              <div class="risk-scale"><div id="risk-bar" class="risk-fill"></div></div>\n            </div>\n          </div>\n          <ul id="inspect-rules"></ul>\n          <div id="inspect-approval" class="approval">Human confirmation is always required. This Worker never auto-signs USDC transfers.</div>\n          <p id="inspect-status" class="status"></p>\n          <div id="inspect-meta" class="tel-grid"></div>\n          <pre class="out" id="inspect-out"></pre>\n        </div>\n      </div>\n    </section>\n\n    <nav class="links" aria-label="Quick links">\n      <a href="/demo/creator">/demo/creator</a>\n      <a href="/waap-bridge">/waap-bridge</a>\n      <a href="/metrics">/metrics</a>\n      <a href="/api/v1/slo">/api/v1/slo</a>\n      <a href="/api/mcp">/api/mcp</a>\n      <a href="https://github.com/arbuthnot-eth/brave-sui-usdc">github.com/arbuthnot-eth/brave-sui-usdc</a>\n    </nav>\n  </main>\n  <footer>\n    <div class="wrap">Brave Shield Agents · Atlas edge at atlas.imbibed.workers.dev · Workers AI / open-weights / BYO keys only.</div>\n  </footer>\n  <script src="/shield-console.js" defer></script>\n</body>\n</html>\n';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Brave Shield Agents — zero-fee Sui USDC agent payments with human-approved wallet shields." />
+  <title>Brave Shield Agents</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0a0b;
+      --fg: #f4f1ec;
+      --muted: #8d8983;
+      --quiet: #6b6762;
+      --line: rgba(255,255,255,.08);
+      --fill: rgba(255,255,255,.045);
+      --fill-2: rgba(255,255,255,.07);
+      --flame: #fb542b;
+      --ok: #3dd68c;
+      --warn: #f0b429;
+      --bad: #ff6b6b;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: var(--sans);
+      background:
+        radial-gradient(800px 420px at 50% -120px, rgba(251,84,43,.10), transparent 60%),
+        var(--bg);
+      color: var(--fg);
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    a:hover { color: var(--fg); }
+    .wrap { width: min(760px, calc(100% - 40px)); margin: 0 auto; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 22px 0 8px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -.02em;
+    }
+    .brand svg { display: block; }
+    nav.top {
+      display: flex;
+      gap: 22px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    nav.top a { transition: color .15s ease; }
+    .hero { padding: 72px 0 40px; }
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(36px, 6.4vw, 60px);
+      font-weight: 560;
+      letter-spacing: -.046em;
+      line-height: 1.04;
+    }
+    .lede {
+      margin: 0 0 22px;
+      max-width: 34em;
+      font-size: 17px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      letter-spacing: .01em;
+      color: var(--quiet);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--quiet);
+      box-shadow: 0 0 0 3px rgba(255,255,255,.04);
+    }
+    .status[data-state="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(61,214,140,.12); }
+    .status[data-state="warn"] .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(240,180,41,.12); }
+    .card {
+      padding: 22px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015));
+      box-shadow: 0 24px 80px rgba(0,0,0,.28);
+    }
+    .card h2 {
+      margin: 0 0 16px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: var(--quiet);
+    }
+    .tabs {
+      display: flex;
+      padding: 4px;
+      margin-bottom: 14px;
+      border-radius: 12px;
+      background: var(--fill);
+    }
+    .tabs button {
+      flex: 1;
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 550;
+      padding: 9px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+    }
+    .tabs button.is-active {
+      color: var(--fg);
+      background: #1a1a1d;
+      box-shadow: 0 1px 0 rgba(255,255,255,.06), 0 6px 16px rgba(0,0,0,.25);
+    }
+    .primary {
+      appearance: none;
+      width: 100%;
+      border: 0;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 600;
+      font-size: 14px;
+      color: #fff;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: var(--flame);
+      transition: filter .15s ease, transform .15s ease;
+    }
+    .primary:hover { filter: brightness(1.06); }
+    .primary:disabled { opacity: .6; cursor: default; }
+    .result {
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+    }
+    .verdict-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 14px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      border: 1px solid var(--line);
+      color: var(--muted);
+    }
+    .result[data-verdict="allow"] .badge { color: var(--ok); border-color: rgba(61,214,140,.28); background: rgba(61,214,140,.08); }
+    .result[data-verdict="require-step-up"] .badge { color: var(--warn); border-color: rgba(240,180,41,.3); background: rgba(240,180,41,.1); }
+    .result[data-verdict="block"] .badge { color: var(--bad); border-color: rgba(255,107,107,.3); background: rgba(255,107,107,.08); }
+    .risk { flex: 1; max-width: 220px; text-align: right; }
+    .risk span { font-size: 12px; color: var(--quiet); }
+    .risk strong { display: inline-block; min-width: 1.5em; margin-left: 6px; font-size: 16px; font-weight: 600; color: var(--fg); }
+    .bar {
+      margin-top: 8px;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--fill-2);
+      overflow: hidden;
+    }
+    .bar > i {
+      display: block;
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--ok);
+      transition: width .28s ease;
+    }
+    .result[data-verdict="require-step-up"] .bar > i { background: var(--warn); }
+    .result[data-verdict="block"] .bar > i { background: var(--bad); }
+    .reasons {
+      margin: 0 0 14px;
+      padding: 0;
+      list-style: none;
+      color: var(--fg);
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .reasons li + li { margin-top: 6px; }
+    .note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    details {
+      margin-top: 14px;
+      color: var(--quiet);
+      font-size: 12px;
+    }
+    details summary { cursor: pointer; color: var(--muted); }
+    pre {
+      margin: 8px 0 0;
+      max-height: 220px;
+      overflow: auto;
+      padding: 12px;
+      border-radius: 10px;
+      background: #080809;
+      border: 1px solid var(--line);
+      font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #c9c4bc;
+    }
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px 24px;
+      padding: 36px 0 56px;
+    }
+    .features h3 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -.01em;
+    }
+    .features p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 0 40px;
+      border-top: 0;
+      color: var(--quiet);
+      font-size: 12px;
+    }
+    footer nav { display: flex; gap: 16px; }
+    footer a { color: var(--quiet); transition: color .15s ease; }
+    footer a:hover { color: var(--muted); }
+    @media (max-width: 680px) {
+      .wrap { width: min(760px, calc(100% - 32px)); }
+      .hero { padding: 44px 0 28px; }
+      .tabs { flex-direction: column; }
+      .features { grid-template-columns: 1fr; gap: 16px; padding-bottom: 40px; }
+      header, footer { flex-wrap: wrap; }
+      .risk { max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+          <path fill="#fb542b" d="M16 2l12 5v9c0 8.2-5.4 14.3-12 16.8C9.4 30.3 4 24.2 4 16V7l12-5z"/>
+          <path fill="#0a0a0b" d="M16 8.2l6.5 2.4v5.1c0 4.3-2.8 7.5-6.5 8.8-3.7-1.3-6.5-4.5-6.5-8.8v-5.1L16 8.2z"/>
+          <path fill="#ff7a3d" d="M14.6 16.7l-2.1-2.1-1.5 1.5 3.6 3.6 6.1-6.1-1.5-1.5z"/>
+        </svg>
+        Brave Shield Agents
+      </div>
+      <nav class="top" aria-label="Primary">
+        <a href="/waap-bridge">Sign in</a>
+        <a href="/demo/creator">Demo</a>
+        <a href="https://github.com/arbuthnot-eth/brave-sui-usdc">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>Human shields for agent payments.</h1>
+      <p class="lede">Zero-fee Sui USDC agent payments, protected by human-approved wallet shields. Nothing is signed until you say so.</p>
+      <div class="status" id="edge-status" data-state="">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="edge-status-label">Edge · …</span>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="check-title">
+      <h2 id="check-title">Shield Check</h2>
+      <div class="tabs" role="tablist" aria-label="Inspection presets">
+        <button type="button" class="is-active" role="tab" aria-selected="true" data-preset="safe">Safe Payment</button>
+        <button type="button" role="tab" aria-selected="false" data-preset="poison">Address Poisoning</button>
+        <button type="button" role="tab" aria-selected="false" data-preset="oversized">Oversized Spend</button>
+      </div>
+      <button type="button" class="primary" id="inspect-btn"><span id="inspect-btn-label">Inspect</span></button>
+      <div class="result" id="result" hidden>
+        <div class="verdict-row">
+          <span class="badge" id="verdict-badge">Allow</span>
+          <div class="risk">
+            <span>Risk</span><strong id="risk-num">—</strong>
+            <div class="bar"><i id="risk-bar"></i></div>
+          </div>
+        </div>
+        <ul class="reasons" id="reason-list"></ul>
+        <p class="note" id="approval-note">Human approval required. This Worker never auto-signs USDC transfers.</p>
+        <details>
+          <summary>Raw response</summary>
+          <pre id="inspect-raw"></pre>
+        </details>
+      </div>
+    </section>
+
+    <section class="features" aria-label="Capabilities">
+      <div>
+        <h3>Zero-Fee Sui USDC</h3>
+        <p>Protocol-level gasless Circle USDC for agent payments.</p>
+      </div>
+      <div>
+        <h3>Native C++/Rust Firewall</h3>
+        <p>Homoglyph and address-poisoning checks before you sign.</p>
+      </div>
+      <div>
+        <h3>Cloudflare Edge Ledger</h3>
+        <p>SQLite Durable Objects for leases, receipts, and audit.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>Atlas edge</span>
+      <nav aria-label="Developer">
+        <a href="/metrics">/metrics</a>
+        <a href="/api/v1/slo">/api/v1/slo</a>
+        <a href="/api/mcp">/api/mcp</a>
+      </nav>
+    </footer>
+  </div>
+  <script src="/shield-console.js" defer></script>
+</body>
+</html>
+`;
 }
 
 export function shieldConsoleJs(): string {

@@ -5,7 +5,7 @@ import { braveShieldAgentsLandingHtml, shieldConsoleJs } from '../src/landing';
 const env = {} as Env;
 
 describe('Brave Shield Agents landing', () => {
-  it('serves GET and HEAD / as the flagship landing, not the WaaP bridge', async () => {
+  it('serves GET and HEAD / as a simple landing, not the WaaP bridge', async () => {
     const res = await worker.fetch(new Request('http://localhost:8787/'), env);
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
@@ -14,17 +14,24 @@ describe('Brave Shield Agents landing', () => {
     expect(csp).not.toContain('https://');
     const html = await res.text();
     expect(html).toContain('<title>Brave Shield Agents</title>');
-    expect(html).toContain('Live Shield Console');
-    expect(html).toContain('Safe Zero-Fee USDC Payment');
-    expect(html).toContain('Address Poisoning / Homoglyph Spoof');
-    expect(html).toContain('Oversized Unapproved Agent Spend');
+    expect(html).toContain('Human shields for agent payments.');
+    expect(html).toContain('Shield Check');
+    expect(html).toContain('Safe Payment');
+    expect(html).toContain('Address Poisoning');
+    expect(html).toContain('Oversized Spend');
+    expect(html).toContain('>Inspect<');
+    expect(html).toContain('Zero-Fee Sui USDC');
+    expect(html).toContain('Native C++/Rust Firewall');
+    expect(html).toContain('Cloudflare Edge Ledger');
     expect(html).toContain('/waap-bridge');
+    expect(html).toContain('Sign in');
     expect(html).toContain('/demo/creator');
     expect(html).toContain('/metrics');
     expect(html).toContain('/api/v1/slo');
     expect(html).toContain('/api/mcp');
     expect(html).toContain('https://github.com/arbuthnot-eth/brave-sui-usdc');
     expect(html).toContain('/shield-console.js');
+    expect(html).not.toContain('Live Shield Console');
     expect(html).not.toContain('fonts.googleapis.com');
     expect(html).not.toContain('cdnjs');
     expect(html).not.toContain('Create Passkey');
@@ -49,6 +56,8 @@ describe('Brave Shield Agents landing', () => {
     expect(body).toContain('POST');
     expect(body).toContain('/api/tx/inspect');
     expect(body).toContain('/api/cf/edge-status');
+    expect(body).not.toContain('/api/v1/flags');
+    expect(body).not.toContain('/api/v1/models');
     expect(body).toBe(shieldConsoleJs());
     expect(braveShieldAgentsLandingHtml()).toContain('Brave Shield Agents');
   });
