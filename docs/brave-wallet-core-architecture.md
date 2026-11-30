@@ -54,15 +54,17 @@ The C++20 library is a self-contained, brave-core-idiomatic subset of what
 
 | This repo (`brave_wallet::ens`) | brave-core landing zone | What it adds |
 | --- | --- | --- |
-| `KeccakHash` (dsbyte `0x01`, not NIST SHA3) | Existing `KeccakHash` in wallet utilities | Same domain; no second hash |
-| `Namehash` / `DnsEncode` | `ens_resolver_task` name prep | 63-byte label and 255-byte DNS caps; 64-hex ENSIP-19 labels via `NamehashAllowLongLabels` only |
-| `EncodeCoinAddress` / `DecodeCoinAddress` | `addr(bytes32,uint256)` encode/decode | Sui `784`, Solana `501`, BTC `0`, ETH `60`, **ENSIP-11 L2s** |
-| `EvmChainIdToCoinType` / `CoinTypeToEvmChainId` | Missing in current `brave-core` ENS PRs | `0x80000000 \| chain_id` for Base `8453`, Arbitrum `42161`, Optimism `10`, Polygon `137`; mainnet `1` stays coin type `60` |
+| `KeccakHash` (dsbyte `0x01`, not NIST SHA3) | `KeccakHash()` in `components/brave_wallet/common/hash_utils.h` | Not ported: upstream already has it (and `Namehash()`, `Blake2bHash<N>()`) |
+| `Namehash` / `DnsEncode` | `Namehash()` in `common/hash_utils.h`; DNS encoding in `ens_resolver_task.cc` | 63-byte label and 255-byte DNS caps; 64-hex ENSIP-19 labels via `NamehashAllowLongLabels` only |
+| `EncodeCoinAddress` / `DecodeCoinAddress` | `ens_address_utils.{h,cc}` from [#41748](https://github.com/brave/brave-core/pull/41748) | Adds Sui `784` (not in upstream `mojom::CoinType` yet) on top of #41748's BTC/ETH/SOL/FIL/ADA/DOT/ZEC records |
+| `EvmChainIdToCoinType` / `CoinTypeToEvmChainId` | `GetEnsCoinType()` in #41748 | Same ENSIP-11 rule and the same `0x7fffffff` chain-id bound: returns `nullopt` for chain id `0` and ids `> 0x7fffffff` (they would alias other coin types). Adds the ENSIP-19 default EVM coin type `0x80000000` (`kDefaultEvm`, `<addr>.default.reverse`) |
 | `EncodeAddrCalldata` / `EncodeSetAddrCalldata` / `EncodeMulticallCalldata` | Public Resolver calldata | Existing selectors `0xf1cb7e06`, `0x8b95dd71`, `0xac9650d8` |
 | `EncodeTextCalldata` / `EncodeSetTextCalldata` / `DecodeAbiString` | Public Resolver `text` / `setText` | Selectors `0x59d1d43c` / `0x10f13a8c`. Strict 32-byte word bounds; rejects `0xffffffff` offsets and truncated payloads. Enables `mvr.version`, `mvr.sui`, `mvr.abi`, `mvr.idl`, `mvr.walrus` without heap bloat |
-| `ParseOffchainLookup` | ERC-3668 CCIP-Read in `ens_resolver_task` | HTTPS-only gateways; rejects `file://`, `http://`, loopback (`127.0.0.1`, `localhost`) |
+| `ParseOffchainLookup` | `OffchainLookupData::ExtractFromEthAbiPayload` in `ens_resolver_task.h` | Strict ABI bounds (offsets relative to the array body, verified byte-for-byte against viem `encodeErrorResult`); drops unsafe gateway URLs instead of failing the whole lookup |
+| `IsSafeCcipReadGatewayUrl` / `BuildCcipReadRequest` | `EnsResolverTask::FetchOffchainData()` | Upstream accepts any `GURL` with `SchemeIsCryptographic()` and takes the **first** valid URL (`TODO(apaymyshev)`: EIP-3668 step 9). This adds: EIP-3668 step-5 sender check, `{sender}`/`{data}` substitution with post-substitution re-validation, GET/POST selection, an 8 KiB URL cap, and an SSRF policy rejecting userinfo, backslashes, `localhost`/`.local`/`.internal`/`.home.arpa`, IPv4 in every WHATWG form (`2130706433`, `0x7f.1`, octal) and all IPv6 literals. Callers iterate `url_index` for failover |
 | `BuildReverseNode` / `VerifyForwardReverseMatch` | ENSIP-19 reverse + forward verify | EVM `*.addr.reverse`; Sui `<64-hex>.310.reverse`; Solana `<64-hex>.1f5.reverse`; constant-time compare |
-| `ValidateNameForDisplay` / `DetectAddressPoisoning` | Confirmation-sheet name + address guard | Rejects bidi overrides, zero-width / invisible chars, controls, empty labels, mixed-script / raw non-ASCII confusables; flags punycode `xn--` as a warning; detects classic prefix+suffix address poisoning |
+| `ValidateNameForDisplay` | Confirmation-sheet name guard | Rejects bidi controls (incl. ALM U+061C), zero-width chars and word joiner, default-ignorable padding (soft hyphen, CGJ, variation selectors, tag characters, Hangul fillers), UTS-46 alternate dots (U+3002 / U+FF0E / U+FF61), controls, empty labels, invalid / overlong / surrogate UTF-8, mixed-script and raw non-ASCII confusables; flags punycode `xn--` as a warning |
+| `DetectAddressPoisoning` / `DetectAddressPoisoningInList` / `ShortenAddressForDisplay` | Send form + address book | 4+4 prefix/suffix lookalikes for hex (EIP-55 case-insensitive), bech32/bech32m (`bc1q`/`bc1p`/`tb1` stripped so the HRP is never "matched entropy"), and case-sensitive Base58. `ShortenAddressForDisplay` implements the [brave-browser#47416](https://github.com/brave/brave-browser/issues/47416) test plan (`bc1qar0s***5mdq`) |
 
 This is the concrete extension of Brandon's open `brave-core` ENS work:
 
@@ -70,16 +72,22 @@ This is the concrete extension of Brandon's open `brave-core` ENS work:
 - [#41825](https://github.com/brave/brave-core/pull/41825)
 - [#41826](https://github.com/brave/brave-core/pull/41826)
 
-Those PRs established ENSIP-9 coin-type `addr` records and the resolver
-task shape. The library here is the next patch set: Sui `784`, Solana
-`501`, ENSIP-11 L2 coin types, ERC-3668 URL hardening, ENSIP-19 reverse
-verification, and MVR `text` records — all of which compile with
-`-std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined` under
-both `g++` and `clang++`.
+Those PRs (tracked in [brave-browser#61869](https://github.com/brave/brave-browser/issues/61869))
+add ENSIP-9/11 coin-type `addr(bytes32,uint256)` lookups on top of the
+ENSIP-23 Universal Resolver work in brave-core#40950. The library here
+prototypes the follow-ups: EIP-3668 gateway failover and SSRF policy,
+ENSIP-19 reverse verification, Sui `784`, and MVR `text` records. It
+compiles with `-std=c++20 -Wall -Wextra -Werror -Wpedantic -Wshadow
+-Wconversion -Wsign-conversion -Wold-style-cast` (plus clang's
+`-Wshorten-64-to-32`) and `-fsanitize=address,undefined` under both `g++`
+and `clang++`.
 
-The unit test (`tests/ens_multichain_unittest.cc`) is the review artifact:
-known EIP-137 namehashes, official Bech32 / Base58 vectors, adversarial
-malformed ABI, overflow offsets, and a deterministic microbenchmark for
+The unit test (`tests/ens_multichain_unittest.cc`, 18 cases / 444
+assertions) is the review artifact: known EIP-137 namehashes, official
+Bech32 / Base58 vectors, viem-generated OffchainLookup golden vectors,
+~50 SSRF URL cases, ENSIP-11 boundary chain ids, a 20,000-iteration
+deterministic mutation fuzz of every parser under ASan/UBSan, and a
+deterministic microbenchmark for
 `Namehash`, `DnsEncode`, and `EncodeMulticallCalldata`. Nothing in this
 library talks to the network. `EnsResolverTask` keeps the JSON-RPC /
 CCIP-Read I/O; this code only hashes, encodes, and validates.
@@ -89,29 +97,46 @@ Drop path:
 ```
 native/ens_multichain_cpp/include/brave_wallet/ens_multichain.h
 native/ens_multichain_cpp/src/ens_multichain.cc
-native/ens_multichain_cpp/src/keccak256.cc
+native/ens_multichain_cpp/tests/ens_multichain_unittest.cc
         │
         ▼
-components/brave_wallet/browser/ens_multichain.h
+components/brave_wallet/browser/ens_multichain.h          # static_library("browser")
 components/brave_wallet/browser/ens_multichain.cc
+components/brave_wallet/browser/ens_multichain_unittest.cc # source_set("unit_tests")
 components/brave_wallet/browser/ens_resolver_task.{h,cc}   # call sites only
 ```
 
-No Chromium `//third_party` additions. No viem, no ethers, no RTTI.
+`keccak256.cc` is not ported (use `common/hash_utils.h`). Upstream, the
+string/URL helpers become `base::` / `GURL` / `url::HostIsIPAddress`
+calls; the standalone versions exist so CI can build without Chromium.
+No `//third_party` additions. No viem, no ethers, no RTTI.
 
-## 2. `native/sui_core_ffi/` → `components/brave_wallet/rust/` + `SuiTxManager`
+## 2. `native/sui_core_ffi/` → `components/brave_wallet/browser/sui/rust/` + `SuiTxManager`
 
-Modeled on the existing `components/brave_wallet/rust/` FFI pattern:
-Rust owns the cryptographic and BCS logic; a tiny C ABI never panics
-across the boundary (`catch_unwind` → `SUI_FFI_*` status codes); a C++20
-RAII header (`brave_wallet::sui`) is the only thing `SuiTxManager` should
-include.
+brave-core has no `components/brave_wallet/rust/` directory. Wallet Rust
+lives in `components/brave_wallet/common/lib.rs` (`rust_static_library("rust_lib")`
+with `cxx_bindings = [ "lib.rs" ]`) and per chain in
+`components/brave_wallet/browser/zcash/rust/` (`group("rust")` +
+`rust_static_library("rust_lib")` + header/impl `source_set`s). A Sui
+port would mirror the zcash layout under `browser/sui/rust/` and expose
+the API through a `#[cxx::bridge]`.
+
+The standalone crate keeps a plain C ABI so the C++ test needs no cxx
+build step, but holds it to the same bar: every entry point is
+`unsafe extern "C"` with a `# Safety` contract, `#![deny(unsafe_op_in_unsafe_fn,
+clippy::undocumented_unsafe_blocks, clippy::arithmetic_side_effects)]`,
+`std::ffi::c_char` (not `i8`, which is wrong on ARM), `(NULL, 0)` spans
+handled without `slice::from_raw_parts(NULL, 0)` UB, lengths above
+`isize::MAX` rejected, unaligned out-params written with
+`write_unaligned`, and `catch_unwind` as defense in depth (Chromium builds
+Rust with `panic = "abort"`, so the code paths themselves are panic-free).
+`cargo clippy --all-targets -- -D warnings` is clean and runs in CI.
 
 | C ABI / C++ wrapper | Role in `SuiTxManager` |
 | --- | --- |
 | `sui_normalize_address` / `NormalizeAddress` | Strict 32-byte `0x` + 64 hex. Caller-owned output buffer. |
 | `sui_build_gasless_usdc_send_intent` / `BuildGaslessUsdcSendIntent` | Deterministic BCS preview of protocol-level **zero-fee** Circle USDC `0x2::balance::send_funds` plus a Blake2b-256 digest. Enforces the 10,000 base-unit (0.01 USDC) minimum and the mainnet Circle USDC type. |
-| `sui_verify_gasless_usdc_transfer_bounds` / `VerifyGaslessUsdcTransferBounds` | Strict BCS re-parse of that intent: target, coin type, addresses, amount, no trailing bytes. The wallet can re-validate a preview before the human confirms. |
+| `sui_verify_gasless_usdc_transfer_bounds` / `VerifyGaslessUsdcTransferBounds` | Strict BCS re-parse of that intent: **canonical (minimal) ULEB128 only** (otherwise two byte strings describe one transfer with two digests), lengths ≤ u32, target, coin type, non-zero addresses, amount, no trailing bytes. |
 | `sui_verify_nautilus_envelope` / `VerifyNautilusEnvelope` | RFC-8032 Ed25519 verification of a Sui Nautilus `IntentMessage { intent, timestamp_ms, payload }`. Official Mysten weather vector is a unit test. |
 | `sui_decode_nautilus_intent_scope` / `DecodeNautilusIntentScope` | Extracts `intent_scope` and `timestamp_ms` into caller-owned out-params. **No allocation crosses the FFI boundary.** |
 | `sui_inspect_gasless_usdc_tx` / `InspectGaslessUsdcTx` | Pre-sign confirmation preview: official Circle USDC only, exact `0x2::balance::send_funds` target, zero/self-transfer/gas-cap checks, integer-math `"1.00 USDC"` formatting, deterministic summary, and the same Blake2b-256 digest the signer will see. Caller-owned summary buffer (NUL-terminated). |
@@ -127,11 +152,16 @@ include.
 4. Hand the payload to the existing Brave Wallet signer (passkey, hardware,
    or imported key). The FFI never holds a private key.
 
-Adversarial coverage (`tests/sui_core_ffi_unittest.cc` + `cargo test`):
-null pointers, zero lengths, truncated BCS, amount below the protocol
-minimum, flipped signature bits, wrong enclave key. The C++ integration
-test is compiled with ASan/UBSan against the Rust staticlib; every out
-buffer is caller-owned, so there is no allocator mixing and no leak.
+Adversarial coverage (`tests/sui_core_ffi_unittest.cc`, 7 cases / 266
+assertions, plus 16 `cargo test` cases): null pointers, `(NULL, 0)` and
+`SIZE_MAX` spans, embedded NULs in `std::string_view` (the wrapper used
+to validate the truncated prefix), invalid UTF-8, non-canonical ULEB128,
+every BCS truncation, zero addresses, unaligned out-params, amount below
+the protocol minimum, flipped signature bits, wrong enclave key, and
+fail-closed wrapper defaults (`EvaluateWalletFirewall` reports
+`SUI_FFI_FW_BLOCK` on any error). The C++ test runs under ASan/UBSan
+with both `g++` and `clang++`; every out buffer is caller-owned, so there
+is no allocator mixing and no leak.
 
 Drop path:
 
@@ -141,11 +171,21 @@ native/sui_core_ffi/include/brave_wallet/sui_core_ffi.h
 native/sui_core_ffi/include/brave_wallet/sui_core.h
         │
         ▼
-components/brave_wallet/rust/src/sui_core.rs      # or a sui_core crate)
-components/brave_wallet/rust/lib.rs               # cxx / c-abi exports
-components/brave_wallet/browser/sui_core.h        # RAII header
-components/brave_wallet/browser/sui_tx_manager.*  # new manager
+components/brave_wallet/browser/sui/rust/lib.rs       # #[cxx::bridge] exports
+components/brave_wallet/browser/sui/rust/BUILD.gn     # mirrors zcash/rust/BUILD.gn
+components/brave_wallet/browser/sui/rust/sui_core.h   # value-type C++ wrapper
+components/brave_wallet/browser/sui/sui_tx_manager.*  # next to the Solana/BTC managers
 ```
+
+Dependencies: `//brave/third_party/rust/blake2b_simd/v1` and
+`//brave/third_party/rust/hex/v0_4` are already vendored (or use
+`Blake2bHash<32>()` from `common/hash_utils.h` on the C++ side). There is
+no vendored ed25519 crate, so Nautilus verification should move to
+BoringSSL `ED25519_verify` in C++ rather than adding `ed25519-dalek`.
+Sui itself also needs `SUI = 784` in `mojom::CoinType`
+(`common/mojom/brave_wallet_common.mojom`) and a `SuiTxData` arm in
+`TxDataUnion` -- a product decision for the Brave Wallet team, not
+something to send unsolicited.
 
 ## 3. Web3 vs Web4 boundary
 
@@ -208,11 +248,12 @@ package id — still read-only, still outside the signer.
 Concrete wiring files live next to the libraries so a `brave-core` reviewer
 does not have to invent the build graph:
 
-- [`native/BUILD.gn.example`](../native/BUILD.gn.example) — `source_set("ens_multichain")` and `source_set("sui_core")` / `sui_tx_manager` under `components/brave_wallet/browser/`, plus the Rust staticlib landing under `components/brave_wallet/rust/`. No `//third_party` additions.
-- [`native/brave_wallet_sui.mojom`](../native/brave_wallet_sui.mojom) — `SuiTxManager.InspectGaslessUsdcTx` and `EnsDisplayGuard` for the confirmation sheet. There is deliberately no `Sign()` method; approval stays on the existing keyring / hardware / passkey path.
+- [`native/BUILD.gn.example`](../native/BUILD.gn.example) — additions to the existing `static_library("browser")` and `source_set("unit_tests")` in `components/brave_wallet/browser/BUILD.gn`, a new `browser/sui/rust/BUILD.gn` modeled on `browser/zcash/rust/BUILD.gn`, and the existing `mojom("mojom")` target in `common/BUILD.gn`.
+- [`native/brave_wallet_sui.mojom`](../native/brave_wallet_sui.mojom) — `SuiTxManagerProxy.InspectGaslessUsdcTx` (named like `SolanaTxManagerProxy` / `BtcTxManagerProxy`) and `EnsDisplayGuard` for the confirmation sheet. There is deliberately no `Sign()` method; approval stays on the existing keyring / hardware path.
 
-Copy those two files into `components/brave_wallet/common/` and
-`components/brave_wallet/browser/BUILD.gn` as annotated. The extension
+These declarations merge into the existing `common/brave_wallet.mojom`
+and `common/mojom/brave_wallet_common.mojom`; brave-core does not add a
+separate mojom file per chain. The extension
 Send sheet and the Worker `POST /api/tx/inspect` route implement the
 same preview contract in TypeScript so reviewers can exercise the UX
 before the Mojo land, but they are not a dependency of the native
@@ -230,22 +271,29 @@ ENS / EIP-191 / EIP-712; Sui (`initWaaP({ chain: 'sui' })`) signs
 `send_funds`. Multi-chain pages use `initWaaPSquid`. It is distinct from
 passkeys (secp256r1) and Ika dWallets.
 
-## 4. What a first `brave-core` PR should contain
+## 4. What the next `brave-core` PRs should contain
 
-A single, reviewable PR:
+brave-core reviews small, issue-linked PRs. In order:
 
-1. Land `ens_multichain.{h,cc}` next to `ens_resolver_task` and wire
-   ENSIP-11 + ENSIP-19 + hardened CCIP-Read + `text`/`setText`, plus
-   `ValidateNameForDisplay` / `DetectAddressPoisoning`.
-2. Land the `sui_core` Rust crate and C++ RAII header, including
-   `sui_inspect_gasless_usdc_tx` and `sui_evaluate_wallet_firewall`. Do **not** land `SuiTxManager` UI in
-   the same PR unless the FFI is already reviewed. Use
-   `native/BUILD.gn.example` and `native/brave_wallet_sui.mojom` as the
-   wiring map.
-3. Bring the unit tests and sanitizer flags with the code. Do not
-   "add tests later."
-4. Leave MCP, x402, Walrus, and Durable Objects in this repository.
-   Link this brief from the PR description so the boundary is explicit.
+1. Finish the open ENS series for
+   [brave-browser#61869](https://github.com/brave/brave-browser/issues/61869):
+   [#41748](https://github.com/brave/brave-core/pull/41748) →
+   [#41825](https://github.com/brave/brave-core/pull/41825) →
+   [#41826](https://github.com/brave/brave-core/pull/41826).
+2. EIP-3668 gateway failover in `EnsResolverTask::FetchOffchainData()`
+   (the in-code `TODO(apaymyshev)`), using `BuildCcipReadRequest` as the
+   reference: try each URL in order, re-validate after substitution, and
+   add the SSRF host policy on top of `SchemeIsCryptographic()`. Open a
+   brave-browser issue first (no existing issue turned up in a search).
+3. ENSIP-19 primary names for
+   [brave-browser#24139](https://github.com/brave/brave-browser/issues/24139)
+   (`BuildReverseNode` / `VerifyForwardReverseMatch`), after asking the
+   assignee.
+4. Sui (`CoinType SUI = 784`, `SuiTxManager`, the Rust crate) only after
+   the Wallet team signals it wants Sui.
+
+Every PR brings its unit tests in `source_set("unit_tests")`. MCP, x402,
+Walrus, and Durable Objects stay in this repository.
 
 That is the whole argument: small, tested, memory-safe C++ and Rust that
 extends work already in flight, with a hard wall between the wallet core

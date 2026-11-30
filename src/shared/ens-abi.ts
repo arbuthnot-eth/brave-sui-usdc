@@ -218,10 +218,14 @@ export function decodeOffchainLookup(data: Uint8Array | string): OffchainLookup 
   if (!Number.isSafeInteger(urlCount) || urlCount < 0 || urlCount > 16) throw new Error('OffchainLookup URL list is invalid.');
   const urls: string[] = [];
   for (let i = 0; i < urlCount; i++) {
-    const itemOffset = urlsStart + 32 + i * 32;
-    const itemRel = Number(readUint256(body, itemOffset));
-    const itemStart = urlsStart + itemRel;
+    // Solidity ABI: string[] is `len` followed by a tuple of strings whose
+    // head offsets are relative to the first word after `len`.
+    const itemsBase = urlsStart + 32;
+    const itemRel = Number(readUint256(body, itemsBase + i * 32));
+    const itemStart = itemsBase + itemRel;
+    if (!Number.isSafeInteger(itemStart) || itemStart + 32 > body.length) throw new Error('OffchainLookup URL offset is out of range.');
     const length = Number(readUint256(body, itemStart));
+    if (!Number.isSafeInteger(length) || itemStart + 32 + length > body.length) throw new Error('OffchainLookup URL is truncated.');
     urls.push(new TextDecoder().decode(body.slice(itemStart + 32, itemStart + 32 + length)));
   }
   return { sender, urls, callData, callbackFunction, extraData };
@@ -271,7 +275,8 @@ export function encodeReverseReturn(name: string, resolver: string, reverseResol
 
 export function encodeOffchainLookup(lookup: OffchainLookup): string {
   const urls = lookup.urls.map((url) => encodeString(url));
-  const urlsHead = 32 + lookup.urls.length * 32;
+  // Offsets are relative to the word after the array length (Solidity ABI).
+  const urlsHead = lookup.urls.length * 32;
   const urlOffsets: Uint8Array[] = [];
   let urlCursor = urlsHead;
   for (const item of urls) {

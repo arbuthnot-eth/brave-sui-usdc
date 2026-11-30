@@ -1,4 +1,7 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #include "brave_wallet/ens_multichain.h"
 
@@ -140,7 +143,7 @@ Hash256 HashName(std::string_view normalized) {
 
 std::vector<uint8_t> EncodeUint256(uint64_t value) {
   std::vector<uint8_t> out(32, 0);
-  for (int i = 0; i < 8; ++i) {
+  for (size_t i = 0; i < 8; ++i) {
     out[31 - i] = static_cast<uint8_t>(value >> (8 * i));
   }
   return out;
@@ -485,45 +488,109 @@ bool StartsWithIgnoreCase(std::string_view value, std::string_view prefix) {
   return true;
 }
 
-// ERC-3668 gateways must be public HTTPS. Rejects file://, http://,
-// loopback, credentials, and bare/IP hosts (SSRF hardening).
-bool IsSafeCcipReadUrl(std::string_view url) {
-  if (!StartsWithIgnoreCase(url, "https://")) return false;
-  const std::string_view rest = url.substr(8);
-  if (rest.empty() || rest.find('@') != std::string_view::npos) return false;
-  const size_t host_end = rest.find_first_of("/:?#");
-  const std::string_view host =
-      rest.substr(0, host_end == std::string_view::npos ? rest.size() : host_end);
-  if (host.empty() || host.size() > 253) return false;
+bool IsLdhChar(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+}
+
+bool IsAllDigits(std::string_view v) {
+  return !v.empty() && std::all_of(v.begin(), v.end(), [](char c) {
+    return c >= '0' && c <= '9';
+  });
+}
+
+// WHATWG URL "ends in a number": the last label is decimal digits, or
+// `0x`/`0X` followed by hex digits. Such hosts are parsed as IPv4
+// (`https://0x7f.1/` is 127.0.0.1), so they are never public DNS names.
+bool EndsInNumber(std::string_view host) {
+  const size_t dot = host.rfind('.');
+  const std::string_view last =
+      dot == std::string_view::npos ? host : host.substr(dot + 1);
+  if (IsAllDigits(last)) return true;
+  if (last.size() >= 2 && last[0] == '0' && (last[1] == 'x' || last[1] == 'X')) {
+    return std::all_of(last.begin() + 2, last.end(), [](char c) {
+      return IsHexChar(c);
+    });
+  }
+  return false;
+}
+
+bool EndsWithLabel(std::string_view host, std::string_view suffix) {
+  return host == suffix ||
+         (host.size() > suffix.size() &&
+          host.substr(host.size() - suffix.size()) == suffix &&
+          host[host.size() - suffix.size() - 1] == '.');
+}
+
+}  // namespace
+
+bool IsSafeCcipReadGatewayUrl(std::string_view url) {
+  constexpr std::string_view kScheme = "https://";
+  if (url.size() > kMaxCcipReadUrlLength) return false;
+  if (!StartsWithIgnoreCase(url, kScheme)) return false;
+  // Backslashes, ASCII controls, spaces, and non-ASCII bytes are rewritten or
+  // stripped by URL parsers; refuse them anywhere instead of guessing.
+  for (char c : url) {
+    const auto u = static_cast<unsigned char>(c);
+    if (c == '\\' || u <= 0x20 || u >= 0x7f) return false;
+  }
+  const std::string_view rest = url.substr(kScheme.size());
+  const size_t authority_end = rest.find_first_of("/?#");
+  const std::string_view authority = rest.substr(
+      0, authority_end == std::string_view::npos ? rest.size() : authority_end);
+  if (authority.empty()) return false;
+  if (authority.find('@') != std::string_view::npos) return false;  // userinfo
+  if (authority.front() == '[') return false;  // IPv6 literal
+
+  std::string_view host = authority;
+  const size_t colon = authority.find(':');
+  if (colon != std::string_view::npos) {
+    host = authority.substr(0, colon);
+    const std::string_view port = authority.substr(colon + 1);
+    if (!IsAllDigits(port) || port.size() > 5) return false;
+    uint32_t port_value = 0;
+    for (char c : port) {
+      port_value = port_value * 10 + static_cast<uint32_t>(c - '0');
+    }
+    if (port_value == 0 || port_value > 65535) return false;
+  }
+
   std::string h(host);
   for (char& c : h) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
-  if (h == "localhost" || h == "127.0.0.1" || h == "0.0.0.0" || h == "[::1]" ||
-      h == "::1" || h == "metadata.google.internal") {
-    return false;
-  }
-  if (h.ends_with(".localhost") || h.ends_with(".local") ||
-      h.ends_with(".internal") || h.ends_with(".lan") ||
-      h.ends_with(".localdomain")) {
-    return false;
-  }
-  // Reject dotted IPv4 and any IPv6 literal.
-  if (h.find(':') != std::string::npos) return false;
-  bool all_digits_or_dot = !h.empty();
-  for (char c : h) {
+  if (!h.empty() && h.back() == '.') h.pop_back();  // FQDN trailing dot
+  if (h.empty() || h.size() > 253) return false;
+  if (h.find('.') == std::string::npos) return false;  // single label
+
+  // Strict LDH labels: no percent-encoding, no Unicode, no empty labels.
+  size_t label_len = 0;
+  for (size_t i = 0; i < h.size(); ++i) {
+    const char c = h[i];
     if (c == '.') {
+      if (label_len == 0 || h[i - 1] == '-') return false;
+      label_len = 0;
       continue;
     }
-    if (c < '0' || c > '9') {
-      all_digits_or_dot = false;
-      break;
-    }
+    if (!IsLdhChar(c)) return false;
+    if (label_len == 0 && c == '-') return false;
+    if (++label_len > 63) return false;
   }
-  if (all_digits_or_dot) return false;
-  if (h.find('.') == std::string::npos) return false;
+  if (label_len == 0 || h.back() == '-') return false;
+
+  if (EndsInNumber(h)) return false;  // IPv4 in any WHATWG form
+
+  constexpr std::string_view kBlockedSuffixes[] = {
+      "localhost", "local",     "internal",
+      "lan",       "localdomain", "home.arpa",
+  };
+  for (std::string_view suffix : kBlockedSuffixes) {
+    if (EndsWithLabel(h, suffix)) return false;
+  }
+  if (h == "metadata.google.internal") return false;
   return true;
 }
+
+namespace {
 
 std::vector<uint8_t> EncodeDynamicString(std::string_view value) {
   return EncodeDynamicBytes(std::span<const uint8_t>(
@@ -599,14 +666,17 @@ bool IsEvmCoinType(CoinType coin_type) {
          (v & kEnsip11CoinTypeFlag) != 0u;
 }
 
-CoinType EvmChainIdToCoinType(uint32_t chain_id) {
+std::optional<CoinType> EvmChainIdToCoinType(uint64_t chain_id) {
+  if (chain_id == 0u || chain_id > kMaxEnsip11ChainId) return std::nullopt;
   if (chain_id == 1u) return CoinType::kEthereum;
-  return static_cast<CoinType>(kEnsip11CoinTypeFlag | chain_id);
+  return static_cast<CoinType>(kEnsip11CoinTypeFlag |
+                               static_cast<uint32_t>(chain_id));
 }
 
 std::optional<uint32_t> CoinTypeToEvmChainId(CoinType coin_type) {
   const uint32_t v = static_cast<uint32_t>(coin_type);
   if (v == static_cast<uint32_t>(CoinType::kEthereum)) return 1u;
+  if (coin_type == CoinType::kDefaultEvm) return std::nullopt;
   if ((v & kEnsip11CoinTypeFlag) != 0u) return v & ~kEnsip11CoinTypeFlag;
   return std::nullopt;
 }
@@ -626,6 +696,7 @@ std::optional<std::vector<uint8_t>> EncodeCoinAddress(CoinType coin_type,
     case CoinType::kPolygon:
     case CoinType::kArbitrum:
     case CoinType::kBase:
+    case CoinType::kDefaultEvm:
       return EncodeEvm(address);
   }
   return std::nullopt;
@@ -660,6 +731,7 @@ std::optional<std::string> DecodeCoinAddress(CoinType coin_type,
     case CoinType::kPolygon:
     case CoinType::kArbitrum:
     case CoinType::kBase:
+    case CoinType::kDefaultEvm:
       return DecodeEvmCoinBytes(data);
     case CoinType::kSolana: {
       if (data.size() != 32) return std::nullopt;
@@ -799,6 +871,13 @@ std::optional<std::string> DecodeAbiString(std::span<const uint8_t> data) {
                      static_cast<size_t>(length));
 }
 
+OffchainLookup::OffchainLookup() = default;
+OffchainLookup::OffchainLookup(const OffchainLookup&) = default;
+OffchainLookup::OffchainLookup(OffchainLookup&&) noexcept = default;
+OffchainLookup& OffchainLookup::operator=(const OffchainLookup&) = default;
+OffchainLookup& OffchainLookup::operator=(OffchainLookup&&) noexcept = default;
+OffchainLookup::~OffchainLookup() = default;
+
 std::optional<OffchainLookup> ParseOffchainLookup(
     std::span<const uint8_t> revert_data) {
   if (revert_data.size() < 4) return std::nullopt;
@@ -821,14 +900,20 @@ std::optional<OffchainLookup> ParseOffchainLookup(
   if (!ReadU256(body, static_cast<size_t>(urls_rel), &url_count)) {
     return std::nullopt;
   }
-  if (url_count > 16) return std::nullopt;
+  if (url_count == 0 || url_count > kMaxCcipReadUrls) return std::nullopt;
   const size_t urls_start = static_cast<size_t>(urls_rel);
   for (uint64_t i = 0; i < url_count; ++i) {
     const size_t item_offset = urls_start + 32 + static_cast<size_t>(i) * 32;
     uint64_t item_rel = 0;
     if (!ReadU256(body, item_offset, &item_rel)) return std::nullopt;
-    if (item_rel > body.size()) return std::nullopt;
-    const size_t item_start = urls_start + static_cast<size_t>(item_rel);
+    // Solidity ABI: `string[]` is `len, tuple(string...)`, and tuple head
+    // offsets are relative to the first word after `len` (not to `len`).
+    // Cross-checked against viem encodeErrorResult in the unit tests.
+    const size_t items_base = urls_start + 32;
+    if (item_rel > body.size() || items_base > body.size() - item_rel) {
+      return std::nullopt;
+    }
+    const size_t item_start = items_base + static_cast<size_t>(item_rel);
     if (item_start > body.size() || body.size() - item_start < 32) {
       return std::nullopt;
     }
@@ -840,14 +925,57 @@ std::optional<OffchainLookup> ParseOffchainLookup(
     }
     std::string url(reinterpret_cast<const char*>(body.data() + str_start),
                     static_cast<size_t>(length));
-    if (!IsSafeCcipReadUrl(url)) return std::nullopt;
-    lookup.urls.push_back(std::move(url));
+    // EIP-3668 step 9: skip unusable gateways instead of failing the whole
+    // lookup, so one hostile URL cannot deny resolution via a good one.
+    if (IsSafeCcipReadGatewayUrl(url)) lookup.urls.push_back(std::move(url));
   }
 
   if (!ReadDynBytes(body, 64, &lookup.call_data)) return std::nullopt;
   if (!ReadBytes4Word(body, 96, &lookup.callback_function)) return std::nullopt;
   if (!ReadDynBytes(body, 128, &lookup.extra_data)) return std::nullopt;
+  if (lookup.urls.empty()) return std::nullopt;
   return lookup;
+}
+
+std::optional<CcipReadRequest> BuildCcipReadRequest(
+    const OffchainLookup& lookup,
+    std::string_view expected_sender,
+    size_t url_index) {
+  if (url_index >= lookup.urls.size()) return std::nullopt;
+  // EIP-3668 step 5: the sender must be the contract that reverted.
+  const auto sender = ParseHexBytes(lookup.sender, true);
+  const auto expected = ParseHexBytes(expected_sender, true);
+  if (!sender || !expected || sender->size() != 20 || *sender != *expected) {
+    return std::nullopt;
+  }
+
+  const std::string sender_hex = ToHex(*sender, true);
+  const std::string data_hex = ToHex(lookup.call_data, true);
+  std::string url = lookup.urls[url_index];
+  const bool has_data = url.find("{data}") != std::string::npos;
+  auto replace_all = [&url](std::string_view from, std::string_view to) {
+    size_t pos = 0;
+    while ((pos = url.find(from, pos)) != std::string::npos) {
+      url.replace(pos, from.size(), to);
+      pos += to.size();
+      if (url.size() > kMaxCcipReadUrlLength) return false;
+    }
+    return true;
+  };
+  if (!replace_all("{sender}", sender_hex) || !replace_all("{data}", data_hex)) {
+    return std::nullopt;
+  }
+  // Substitution must not change the authority (e.g. a `{sender}` host).
+  if (!IsSafeCcipReadGatewayUrl(url)) return std::nullopt;
+
+  CcipReadRequest request;
+  request.url = std::move(url);
+  request.use_post = !has_data;
+  if (request.use_post) {
+    request.json_body =
+        R"({"data":")" + data_hex + R"(","sender":")" + sender_hex + R"("})";
+  }
+  return request;
 }
 
 std::optional<ReverseNode> BuildReverseNode(CoinType coin_type,
@@ -858,6 +986,8 @@ std::optional<ReverseNode> BuildReverseNode(CoinType coin_type,
   std::string name;
   if (coin_type == CoinType::kEthereum) {
     name = addr_hex + ".addr.reverse";
+  } else if (coin_type == CoinType::kDefaultEvm) {
+    name = addr_hex + ".default.reverse";
   } else {
     name = addr_hex + "." + CoinTypeAsHex(coin_type) + ".reverse";
   }
@@ -874,7 +1004,7 @@ bool VerifyForwardReverseMatch(CoinType coin_type,
   if (!expected || !actual || expected->size() != actual->size()) return false;
   uint8_t diff = 0;
   for (size_t i = 0; i < expected->size(); ++i) {
-    diff |= (*expected)[i] ^ (*actual)[i];
+    diff = static_cast<uint8_t>(diff | ((*expected)[i] ^ (*actual)[i]));
   }
   return diff == 0;
 }
@@ -931,12 +1061,36 @@ bool IsAsciiControl(char32_t cp) {
 }
 
 bool IsBidiOverride(char32_t cp) {
+  // LRE/RLE/PDF/LRO/RLO, LRI/RLI/FSI/PDI, LRM/RLM, and ALM (U+061C).
   return (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) ||
-         cp == 0x200E || cp == 0x200F;
+         cp == 0x200E || cp == 0x200F || cp == 0x061C;
 }
 
 bool IsZeroWidth(char32_t cp) {
-  return (cp >= 0x200B && cp <= 0x200D) || cp == 0xFEFF;
+  // ZWSP, ZWNJ, ZWJ, word joiner, BOM / ZWNBSP.
+  return (cp >= 0x200B && cp <= 0x200D) || cp == 0x2060 || cp == 0xFEFF;
+}
+
+// Default-ignorable / invisible code points that render as nothing (or as
+// blank filler) and are classic homoglyph padding. Subset of UTS-39
+// "Default_Ignorable_Code_Point" plus Hangul fillers.
+bool IsInvisible(char32_t cp) {
+  return cp == 0x00AD ||                       // soft hyphen
+         cp == 0x034F ||                       // combining grapheme joiner
+         cp == 0x115F || cp == 0x1160 ||       // Hangul choseong/jungseong filler
+         cp == 0x17B4 || cp == 0x17B5 ||       // Khmer inherent vowels
+         (cp >= 0x180B && cp <= 0x180F) ||     // Mongolian FVS / vowel sep
+         (cp >= 0x2061 && cp <= 0x2064) ||     // invisible math operators
+         cp == 0x3164 || cp == 0xFFA0 ||       // Hangul filler
+         (cp >= 0xFE00 && cp <= 0xFE0F) ||     // variation selectors
+         (cp >= 0x1D173 && cp <= 0x1D17A) ||   // musical formatting
+         (cp >= 0xE0000 && cp <= 0xE0FFF);     // tags + VS supplement
+}
+
+// UTS-46 maps these to U+002E FULL STOP, so `vitalik\u3002eth` would
+// resolve as `vitalik.eth` while rendering differently.
+bool IsAlternateDot(char32_t cp) {
+  return cp == 0x3002 || cp == 0xFF0E || cp == 0xFF61;
 }
 
 // Very small script classifier for mixed-script detection.
@@ -998,6 +1152,16 @@ NameDisplayResult ValidateNameForDisplay(std::string_view name) {
     if (IsZeroWidth(*cp)) {
       out.status = NameDisplayStatus::kRejected;
       out.reason = NameRejectReason::kZeroWidth;
+      return out;
+    }
+    if (IsInvisible(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kInvisibleCharacter;
+      return out;
+    }
+    if (IsAlternateDot(*cp)) {
+      out.status = NameDisplayStatus::kRejected;
+      out.reason = NameRejectReason::kAlternateDot;
       return out;
     }
     if (IsAsciiControl(*cp)) {
@@ -1067,45 +1231,145 @@ NameDisplayResult ValidateNameForDisplay(std::string_view name) {
   return out;
 }
 
-std::optional<std::string> HexBody(std::string_view address) {
-  size_t start = 0;
-  size_t end = address.size();
-  while (start < end &&
-         std::isspace(static_cast<unsigned char>(address[start])))
-    ++start;
-  while (end > start &&
-         std::isspace(static_cast<unsigned char>(address[end - 1])))
-    --end;
-  std::string body(address.substr(start, end - start));
-  if (body.size() >= 2 && body[0] == '0' &&
-      (body[1] == 'x' || body[1] == 'X')) {
-    body.erase(0, 2);
+namespace {
+
+enum class AddressKind { kHex, kBech32, kBase58 };
+
+struct AddressBody {
+  AddressKind kind = AddressKind::kHex;
+  std::string prefix;  // display prefix that carries no entropy
+  std::string body;    // normalized comparable characters
+};
+
+std::string_view TrimAsciiWhitespace(std::string_view v) {
+  while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) {
+    v.remove_prefix(1);
   }
-  if (body.size() < 8 || body.size() % 2 != 0) return std::nullopt;
-  for (char& c : body) {
-    if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-      return std::nullopt;
+  while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) {
+    v.remove_suffix(1);
+  }
+  return v;
+}
+
+std::optional<AddressBody> SplitAddress(std::string_view address) {
+  const std::string_view a = TrimAsciiWhitespace(address);
+  if (a.size() < 8) return std::nullopt;
+
+  // Hex (EVM 20-byte, Sui 32-byte, ...): optional 0x, even length.
+  {
+    std::string_view hex = a;
+    std::string prefix;
+    if (hex.size() >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) {
+      prefix = "0x";
+      hex.remove_prefix(2);
+    }
+    if (hex.size() >= 8 && hex.size() % 2 == 0 &&
+        std::all_of(hex.begin(), hex.end(), [](char c) {
+          return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+        })) {
+      AddressBody out{AddressKind::kHex, std::move(prefix), std::string(hex)};
+      for (char& c : out.body) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      }
+      return out;
     }
   }
-  return body;
+
+  // Bech32 / bech32m segwit (BIP-173/350): hrp + '1' + witness version char.
+  {
+    std::string lower(a);
+    for (char& c : lower) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const bool mixed_case = lower != a && std::any_of(a.begin(), a.end(),
+                                                      [](char c) {
+                                                        return c >= 'a' &&
+                                                               c <= 'z';
+                                                      });
+    for (std::string_view hrp : {"bc1", "tb1", "bcrt1"}) {
+      if (lower.size() > hrp.size() + 1 && lower.starts_with(hrp)) {
+        if (mixed_case) return std::nullopt;
+        const std::string_view rest =
+            std::string_view(lower).substr(hrp.size() + 1);
+        const bool valid = std::all_of(rest.begin(), rest.end(), [](char c) {
+          return std::string_view(kBech32Charset).find(c) !=
+                 std::string_view::npos;
+        });
+        if (!valid || rest.size() < 8) return std::nullopt;
+        // Keep the witness version char (q = v0, p = v1) in the prefix.
+        return AddressBody{AddressKind::kBech32,
+                           lower.substr(0, hrp.size() + 1), std::string(rest)};
+      }
+    }
+  }
+
+  // Base58 (Solana, legacy BTC): case-sensitive, no prefix stripped.
+  if (std::all_of(a.begin(), a.end(), [](char c) {
+        return std::string_view(kBase58Alphabet).find(c) !=
+               std::string_view::npos;
+      })) {
+    return AddressBody{AddressKind::kBase58, "", std::string(a)};
+  }
+  return std::nullopt;
 }
+
+}  // namespace
 
 PoisoningRisk DetectAddressPoisoning(std::string_view candidate,
                                      std::string_view known_address) {
-  auto a = HexBody(candidate);
-  auto b = HexBody(known_address);
-  if (!a || !b) return PoisoningRisk::kNone;
-  if (a->size() != b->size()) return PoisoningRisk::kNone;
-  if (*a == *b) return PoisoningRisk::kNone;
+  const auto a = SplitAddress(candidate);
+  const auto b = SplitAddress(known_address);
+  // `0x` is optional for hex; bech32 HRP + version must match exactly.
+  if (!a || !b || a->kind != b->kind ||
+      (a->kind != AddressKind::kHex && a->prefix != b->prefix)) {
+    return PoisoningRisk::kNone;
+  }
+  if (a->body.size() != b->body.size() || a->body == b->body) {
+    return PoisoningRisk::kNone;
+  }
   constexpr size_t kAffix = 4;
-  if (a->size() < 2 * kAffix) return PoisoningRisk::kNone;
-  if (a->compare(0, kAffix, *b, 0, kAffix) == 0 &&
-      a->compare(a->size() - kAffix, kAffix, *b, b->size() - kAffix, kAffix) ==
-          0) {
+  const size_t n = a->body.size();
+  if (n < 2 * kAffix + 1) return PoisoningRisk::kNone;
+  if (a->body.compare(0, kAffix, b->body, 0, kAffix) == 0 &&
+      a->body.compare(n - kAffix, kAffix, b->body, n - kAffix, kAffix) == 0) {
     return PoisoningRisk::kHigh;
   }
   return PoisoningRisk::kNone;
+}
+
+PoisoningRisk DetectAddressPoisoningInList(
+    std::string_view candidate,
+    std::span<const std::string_view> known_addresses) {
+  for (std::string_view known : known_addresses) {
+    if (DetectAddressPoisoning(candidate, known) == PoisoningRisk::kHigh) {
+      return PoisoningRisk::kHigh;
+    }
+  }
+  return PoisoningRisk::kNone;
+}
+
+std::string ShortenAddressForDisplay(std::string_view address,
+                                     size_t visible) {
+  const std::string_view trimmed = TrimAsciiWhitespace(address);
+  const auto split = SplitAddress(trimmed);
+  std::string_view prefix;
+  std::string_view body = trimmed;
+  if (split && !split->prefix.empty()) {
+    prefix = trimmed.substr(0, split->prefix.size());
+    body = trimmed.substr(split->prefix.size());
+  }
+  constexpr std::string_view kEllipsis = "***";
+  if (visible == 0 || visible > body.size() / 2 ||
+      body.size() <= 2 * visible + kEllipsis.size()) {
+    return std::string(trimmed);
+  }
+  std::string out;
+  out.reserve(prefix.size() + 2 * visible + kEllipsis.size());
+  out.append(prefix);
+  out.append(body.substr(0, visible));
+  out.append(kEllipsis);
+  out.append(body.substr(body.size() - visible));
+  return out;
 }
 
 }  // namespace ens

@@ -12,11 +12,22 @@ add_library(ens_multichain STATIC
 target_include_directories(ens_multichain PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_options(ens_multichain PRIVATE -O2 -Wall -Wextra -Werror)
+# Warning set modeled on Chromium's `chromium_code` config: everything is an
+# error, including implicit sign/width conversions in the library itself.
+set(_ens_warnings
+  -Wall -Wextra -Werror -Wpedantic -Wshadow -Wimplicit-fallthrough
+  -Wextra-semi -Wnon-virtual-dtor -Wold-style-cast -Wundef)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  list(APPEND _ens_warnings -Wshorten-64-to-32 -Wunreachable-code
+       -Wstring-conversion -Wloop-analysis)
+endif()
+
+target_compile_options(ens_multichain PRIVATE -O2 ${_ens_warnings}
+  -Wconversion -Wsign-conversion)
 
 add_executable(ens_multichain_unittest tests/ens_multichain_unittest.cc)
 target_link_libraries(ens_multichain_unittest PRIVATE ens_multichain)
-target_compile_options(ens_multichain_unittest PRIVATE -O2 -Wall -Wextra -Werror)
+target_compile_options(ens_multichain_unittest PRIVATE -O2 ${_ens_warnings})
 
 option(ENS_ENABLE_SANITIZERS "Enable ASan and UBSan" ON)
 if(ENS_ENABLE_SANITIZERS)

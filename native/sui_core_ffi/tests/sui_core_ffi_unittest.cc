@@ -1,9 +1,17 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 // C++ → Rust FFI integration test, linked against libsui_core_ffi.a.
 
 #include "brave_wallet/sui_core.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string_view>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -25,9 +33,12 @@ int g_failed = 0;
 int g_passed = 0;
 const char* g_current = "";
 
+int g_test_cases = 0;
+
 #define RUN_TEST(fn)             \
   do {                           \
     g_current = #fn;             \
+    ++g_test_cases;              \
     fn();                        \
   } while (0)
 
@@ -330,6 +341,92 @@ void TestFirewall() {
             SUI_FFI_INVALID_ARGUMENT);
 }
 
+// Boundary hardening: empty/NULL spans, embedded NULs, non-canonical BCS,
+// unaligned out-params, and fail-closed wrapper defaults.
+void TestFfiBoundaryHardening() {
+  using namespace std::string_view_literals;
+  const auto pk = FromHex(
+      "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c");
+  const auto sig = FromHex(
+      "fc1583d7db7a7a5d91f475ade340f02e7ec0a09e6f3a4b2786d99bca32bab9ffd6750f48"
+      "db7b534e00c4d0d49ef0a3c8371c8f411ce80fae2041fe76d5754403");
+
+  // Empty std::span has data() == nullptr: must be a clean signature
+  // failure, not UB inside Rust (slice::from_raw_parts(NULL, 0)).
+  EXPECT_EQ(sui_verify_nautilus_envelope(0, 1744038900000ULL, nullptr, 0,
+                                         pk.data(), pk.size(), sig.data(),
+                                         sig.size()),
+            SUI_FFI_INVALID_SIGNATURE);
+  EXPECT_TRUE(!VerifyNautilusEnvelope(0, 1744038900000ULL, {}, pk, sig));
+  EXPECT_EQ(sui_verify_nautilus_envelope(0, 0, nullptr, 8, pk.data(),
+                                         pk.size(), sig.data(), sig.size()),
+            SUI_FFI_INVALID_ARGUMENT);
+  EXPECT_EQ(sui_verify_nautilus_envelope(0, 0, nullptr, 0, nullptr, 0, nullptr,
+                                         0),
+            SUI_FFI_INVALID_ARGUMENT);
+  // Length above PTRDIFF_MAX is rejected before a slice is formed.
+  EXPECT_EQ(sui_verify_gasless_usdc_transfer_bounds(pk.data(), SIZE_MAX),
+            SUI_FFI_INVALID_ARGUMENT);
+
+  // Embedded NUL: the wrapper must not validate a truncated prefix.
+  EXPECT_TRUE(!NormalizeAddress("0x2\0evil"sv).has_value());
+  EXPECT_TRUE(NormalizeAddress("0x2"sv).has_value());
+  EXPECT_TRUE(!BuildGaslessUsdcSendIntent("0x1"sv, "0x2\0x3"sv, 10000).has_value());
+  const auto nul_inspect = InspectGaslessUsdcTx(
+      "0x1"sv, "0x2\0"sv, ""sv, 10000, ""sv, ""sv, 1000, 0, 0);
+  EXPECT_EQ(nul_inspect.status, SUI_FFI_INVALID_ARGUMENT);
+  EXPECT_TRUE(nul_inspect.summary.empty());
+  const auto nul_fw = EvaluateWalletFirewall(1, 0, 0, 0, 0, "0x2\0"sv, ""sv,
+                                             SUI_FFI_SEND_FUNDS_TARGET);
+  EXPECT_EQ(nul_fw.status, SUI_FFI_INVALID_ARGUMENT);
+  EXPECT_EQ(nul_fw.decision, SUI_FFI_FW_BLOCK);  // fail closed
+  // Invalid UTF-8 from C reaches Rust as an error, and the wrapper's
+  // decision stays BLOCK rather than defaulting to ALLOW.
+  const auto bad_utf8 = EvaluateWalletFirewall(1, 0, 0, 0, 0, "\xff\xfe"sv,
+                                               ""sv, SUI_FFI_SEND_FUNDS_TARGET);
+  EXPECT_EQ(bad_utf8.status, SUI_FFI_INVALID_ARGUMENT);
+  EXPECT_EQ(bad_utf8.decision, SUI_FFI_FW_BLOCK);
+
+  // Non-canonical ULEB128 length prefix (0x98 0x00 == 24) must be rejected:
+  // otherwise two different byte strings describe the same transfer.
+  const auto intent = BuildGaslessUsdcSendIntent("0x1", "0x2", 10000);
+  EXPECT_TRUE(intent.has_value());
+  if (intent) {
+    EXPECT_TRUE(VerifyGaslessUsdcTransferBounds(intent->bcs));
+    std::vector<uint8_t> non_minimal = {
+        static_cast<uint8_t>(0x80 | intent->bcs[0]), 0x00};
+    non_minimal.insert(non_minimal.end(), intent->bcs.begin() + 1,
+                       intent->bcs.end());
+    EXPECT_TRUE(!VerifyGaslessUsdcTransferBounds(non_minimal));
+    // Zeroed recipient in an otherwise canonical intent.
+    auto zero_recipient = intent->bcs;
+    std::fill(zero_recipient.end() - 40, zero_recipient.end() - 8, 0);
+    EXPECT_EQ(sui_verify_gasless_usdc_transfer_bounds(zero_recipient.data(),
+                                                      zero_recipient.size()),
+              SUI_FFI_ZERO_ADDRESS);
+    // Every truncation fails cleanly under ASan.
+    for (size_t cut = 0; cut < intent->bcs.size(); ++cut) {
+      EXPECT_TRUE(!VerifyGaslessUsdcTransferBounds(
+          std::span<const uint8_t>(intent->bcs.data(), cut)));
+    }
+  }
+
+  // Unaligned uint64_t out-parameter (e.g. a packed struct field).
+  const auto signing = FromHex(
+      "0020b1d11096010000"
+      "0d53616e204672616e636973636f0d00000000000000");
+  alignas(8) uint8_t raw[16] = {};
+  uint8_t scope = 0xff;
+  uint64_t* unaligned = reinterpret_cast<uint64_t*>(raw + 1);
+  EXPECT_EQ(sui_decode_nautilus_intent_scope(signing.data(), signing.size(),
+                                             &scope, unaligned),
+            SUI_FFI_OK);
+  EXPECT_EQ(static_cast<int>(scope), 0);
+  uint64_t ts = 0;
+  std::memcpy(&ts, raw + 1, sizeof(ts));
+  EXPECT_EQ(ts, 1744038900000ULL);
+}
+
 int main() {
   RUN_TEST(TestNormalize);
   RUN_TEST(TestGaslessIntent);
@@ -337,7 +434,8 @@ int main() {
   RUN_TEST(TestAdversarialFfi);
   RUN_TEST(TestInspect);
   RUN_TEST(TestFirewall);
+  RUN_TEST(TestFfiBoundaryHardening);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "6 test cases.\n";
+            << g_test_cases << " test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

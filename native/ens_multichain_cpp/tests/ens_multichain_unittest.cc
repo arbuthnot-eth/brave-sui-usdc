@@ -1,4 +1,7 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 // Cross-checks C++ outputs against the TypeScript test vectors in
 // src/tests/ens.test.ts and src/tests/ensip19-reverse.test.ts.
 
@@ -33,6 +36,13 @@ using brave_wallet::ens::IsEvmCoinType;
 using brave_wallet::ens::Namehash;
 using brave_wallet::ens::NamehashAllowLongLabels;
 using brave_wallet::ens::ParseOffchainLookup;
+using brave_wallet::ens::BuildCcipReadRequest;
+using brave_wallet::ens::DetectAddressPoisoningInList;
+using brave_wallet::ens::IsSafeCcipReadGatewayUrl;
+using brave_wallet::ens::kMaxCcipReadUrlLength;
+using brave_wallet::ens::kMaxEnsip11ChainId;
+using brave_wallet::ens::OffchainLookup;
+using brave_wallet::ens::ShortenAddressForDisplay;
 using brave_wallet::ens::DetectAddressPoisoning;
 using brave_wallet::ens::NameDisplayStatus;
 using brave_wallet::ens::NameRejectReason;
@@ -47,9 +57,12 @@ int g_failed = 0;
 int g_passed = 0;
 const char* g_current = "";
 
+int g_test_cases = 0;
+
 #define RUN_TEST(fn)                                                        \
   do {                                                                      \
     g_current = #fn;                                                        \
+    ++g_test_cases;                                                         \
     fn();                                                                   \
   } while (0)
 
@@ -247,9 +260,14 @@ void TestCalldata() {
             "0xac9650d800000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000044f1cb7e06de9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b019f84f000000000000000000000000000000000000000000000000000000000000003c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000044f1cb7e06de9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b019f84f000000000000000000000000000000000000000000000000000000000000031000000000000000000000000000000000000000000000000000000000");
 }
 
+std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url);
+
 void TestOffchainLookup() {
+  // Golden vector from viem `encodeErrorResult(OffchainLookup, ...)`. The
+  // urls[0] head offset is 0x20 (relative to the word after the array
+  // length), as in every real ENS gateway revert.
   const auto encoded = FromHex(
-            "0x556f1830000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000140b4a8580100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000002868747470733a2f2f636369702e6578616d706c652e636f6d2f7b73656e6465727d2f7b646174617d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002aabb0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001cc00000000000000000000000000000000000000000000000000000000000000");
+            "0x556f1830000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000140b4a8580100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000002868747470733a2f2f636369702e6578616d706c652e636f6d2f7b73656e6465727d2f7b646174617d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002aabb0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001cc00000000000000000000000000000000000000000000000000000000000000");
   const auto parsed = ParseOffchainLookup(encoded);
   EXPECT_TRUE(parsed.has_value());
   if (parsed) {
@@ -262,6 +280,24 @@ void TestOffchainLookup() {
     EXPECT_EQ(parsed->callback_function, "0xb4a85801");
     EXPECT_EQ(ToHex(parsed->extra_data), "0xcc");
   }
+
+  // Two-URL golden vector from viem (offsets 0x40, 0x80).
+  const auto two = ParseOffchainLookup(FromHex(
+      "0x556f1830000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000180b4a858010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001c0000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000000000000000000001e68747470733a2f2f612e6578616d706c652e636f6d2f7b73656e6465727d0000000000000000000000000000000000000000000000000000000000000000001a68747470733a2f2f622e6578616d706c652e636f6d2f706f73740000000000000000000000000000000000000000000000000000000000000000000000000002aabb0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001cc00000000000000000000000000000000000000000000000000000000000000"));
+  EXPECT_TRUE(two.has_value());
+  if (two) {
+    EXPECT_EQ(two->urls.size(), 2u);
+    if (two->urls.size() == 2) {
+      EXPECT_EQ(two->urls[0], "https://a.example.com/{sender}");
+      EXPECT_EQ(two->urls[1], "https://b.example.com/post");
+    }
+    EXPECT_EQ(ToHex(two->call_data), "0xaabb");
+    EXPECT_EQ(ToHex(two->extra_data), "0xcc");
+  }
+  // The builder used by the adversarial tests must match viem byte-for-byte.
+  EXPECT_EQ(ToHex(BuildOffchainLookupRevert(
+                "https://ccip.example.com/{sender}/{data}")),
+            ToHex(encoded));
 
   EXPECT_FALSE(ParseOffchainLookup({}).has_value());
   EXPECT_FALSE(ParseOffchainLookup(std::vector<uint8_t>{0x00, 0x01, 0x02, 0x03})
@@ -337,7 +373,8 @@ std::vector<uint8_t> PadRight32ForTest(std::span<const uint8_t> data) {
 }
 
 // Minimal ERC-3668 OffchainLookup encoding for adversarial URL / offset tests.
-std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url) {
+std::vector<uint8_t> BuildOffchainLookupRevertUrls(
+    const std::vector<std::string_view>& url_list) {
   const uint8_t sel[4] = {0x55, 0x6f, 0x18, 0x30};
   const uint8_t sender[20] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
                               0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
@@ -352,19 +389,28 @@ std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url) {
     body.insert(body.end(), pad.begin(), pad.end());
     return body;
   };
-  const auto url_bytes = dyn(std::span<const uint8_t>(
-      reinterpret_cast<const uint8_t*>(url.data()), url.size()));
   const auto call_bytes = dyn(std::span<const uint8_t>(calldata_b, 2));
   const auto extra_bytes = dyn(std::span<const uint8_t>(extra_b, 1));
 
   // urls[] is one dynamic string. Head at body offset 160 (0xa0):
   //   count=1, offset=64, then the string body.
+  // string[] head: count, then one relative offset per item (relative to the
+  // first offset word), then each dynamic string body.
   std::vector<uint8_t> urls;
-  const auto count = EncodeU256ForTest(1);
-  const auto item_rel = EncodeU256ForTest(64);
+  const auto count = EncodeU256ForTest(url_list.size());
   urls.insert(urls.end(), count.begin(), count.end());
-  urls.insert(urls.end(), item_rel.begin(), item_rel.end());
-  urls.insert(urls.end(), url_bytes.begin(), url_bytes.end());
+  std::vector<std::vector<uint8_t>> bodies;
+  for (std::string_view url : url_list) {
+    bodies.push_back(dyn(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(url.data()), url.size())));
+  }
+  size_t rel = 32 * url_list.size();
+  for (const auto& b : bodies) {
+    const auto off = EncodeU256ForTest(rel);
+    urls.insert(urls.end(), off.begin(), off.end());
+    rel += b.size();
+  }
+  for (const auto& b : bodies) urls.insert(urls.end(), b.begin(), b.end());
 
   const size_t urls_off = 160;
   const size_t call_off = urls_off + urls.size();
@@ -392,12 +438,16 @@ std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url) {
   return out;
 }
 
+std::vector<uint8_t> BuildOffchainLookupRevert(std::string_view url) {
+  return BuildOffchainLookupRevertUrls({url});
+}
+
 void TestEnsip11() {
-  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(1)), 60u);
-  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(8453)), 0x80002105u);
-  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(42161)), 0x8000a4b1u);
-  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(10)), 0x8000000au);
-  EXPECT_EQ(static_cast<uint32_t>(EvmChainIdToCoinType(137)), 0x80000089u);
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(1)), 60u);
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(8453)), 0x80002105u);
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(42161)), 0x8000a4b1u);
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(10)), 0x8000000au);
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(137)), 0x80000089u);
   EXPECT_EQ(static_cast<uint32_t>(CoinType::kBase), 0x80002105u);
   EXPECT_EQ(static_cast<uint32_t>(CoinType::kArbitrum), 0x8000a4b1u);
   EXPECT_EQ(static_cast<uint32_t>(CoinType::kOptimism), 0x8000000au);
@@ -412,14 +462,14 @@ void TestEnsip11() {
   EXPECT_FALSE(CoinTypeToEvmChainId(CoinType::kBitcoin).has_value());
   EXPECT_TRUE(IsEvmCoinType(CoinType::kEthereum));
   EXPECT_TRUE(IsEvmCoinType(CoinType::kBase));
-  EXPECT_TRUE(IsEvmCoinType(EvmChainIdToCoinType(11155111)));
+  EXPECT_TRUE(IsEvmCoinType(*EvmChainIdToCoinType(11155111)));
   EXPECT_FALSE(IsEvmCoinType(CoinType::kSui));
   EXPECT_EQ(kEnsip11CoinTypeFlag, 0x80000000u);
 
   const std::string evm = "0x1111111111111111111111111111111111111111";
   const CoinType l2s[] = {CoinType::kBase, CoinType::kArbitrum,
                           CoinType::kOptimism, CoinType::kPolygon,
-                          EvmChainIdToCoinType(11155111)};
+                          *EvmChainIdToCoinType(11155111)};
   for (CoinType ct : l2s) {
     const auto enc = EncodeCoinAddress(ct, evm);
     EXPECT_TRUE(enc.has_value());
@@ -744,6 +794,374 @@ void TestNameGuard() {
             static_cast<int>(PoisoningRisk::kNone));
 }
 
+
+// ---- ERC-3668 gateway policy (mirrors passki#204 isSafeCcipGatewayUrl) ----
+void TestCcipReadGatewayPolicy() {
+  const char* kSafe[] = {
+      "https://ccip.example.com/{sender}/{data}.json",
+      "https://ccip.passki.xyz/r/{sender}?data={data}",
+      "HTTPS://CCIP.Example.COM/lookup",
+      "https://gateway.example.com:8443/{sender}",
+      "https://ccip.example.com./x",  // FQDN trailing dot
+      "https://ccip.example.com",
+      "https://a-b.example.com/u@{sender}",  // '@' in the path is fine
+  };
+  for (const char* url : kSafe) {
+    if (!IsSafeCcipReadGatewayUrl(url)) std::cerr << "  unsafe? " << url << "\n";
+    EXPECT_TRUE(IsSafeCcipReadGatewayUrl(url));
+  }
+  const char* kUnsafe[] = {
+      "",
+      "http://ccip.example.com/x",          // not HTTPS
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/plain,hi",
+      "wss://ccip.example.com/",
+      "https://",                           // no authority
+      "https:///path",
+      "https://localhost/x",
+      "https://LOCALHOST./x",
+      "https://foo.localhost/x",
+      "https://printer.local/x",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      "https://router.lan/",
+      "https://box.localdomain/",
+      "https://nas.home.arpa/",
+      "https://127.0.0.1/ccip",
+      "https://10.0.0.1/ccip",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://2130706433/",                // decimal IPv4
+      "https://0x7f000001/",                // hex IPv4
+      "https://0x7f.1/",                    // WHATWG short hex IPv4
+      "https://example.0x10/",              // ends in a hex number
+      "https://017700000001/",              // octal IPv4
+      "https://1.2.3/",
+      "https://[::1]/",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[fd00::1]:443/",
+      "https://user:pass@ccip.example.com/",  // credentials
+      "https://ccip.example.com@127.0.0.1/",  // userinfo confusion
+      "https://ccip.example.com\\@127.0.0.1/",
+      "https://ccip.example.com\\x",          // backslash
+      "https://%6c%6fcalhost/",               // percent-encoded host
+      "https://ccip.ex ample.com/",           // space
+      "https://ccip.example.com/\t",          // control char
+      "https://xn--e1afmkfd.xn--p1ai\xd0\xb0/",  // raw non-ASCII byte
+      "https://intranet/",                    // single label
+      "https://ccip..example.com/",           // empty label
+      "https://-bad.example.com/",
+      "https://bad-.example.com/",
+      "https://ccip.example.com:0/",
+      "https://ccip.example.com:65536/",
+      "https://ccip.example.com:/",
+      "https://ccip.example.com:44a/",
+      "https://ccip.example_1.com/",          // non-LDH
+  };
+  for (const char* url : kUnsafe) {
+    if (IsSafeCcipReadGatewayUrl(url)) std::cerr << "  safe? " << url << "\n";
+    EXPECT_FALSE(IsSafeCcipReadGatewayUrl(url));
+  }
+  // 64-byte label and oversize URL.
+  EXPECT_FALSE(IsSafeCcipReadGatewayUrl("https://" + std::string(64, 'a') +
+                                        ".example.com/"));
+  EXPECT_TRUE(IsSafeCcipReadGatewayUrl("https://" + std::string(63, 'a') +
+                                       ".example.com/"));
+  EXPECT_FALSE(IsSafeCcipReadGatewayUrl(
+      "https://ccip.example.com/" + std::string(kMaxCcipReadUrlLength, 'a')));
+}
+
+// EIP-3668 step 5 (sender) + step 9 (failover) + template substitution.
+void TestCcipReadRequest() {
+  const std::string sender = "0x1111111111111111111111111111111111111111";
+
+  // A hostile first URL no longer poisons the whole lookup: it is dropped
+  // and the safe gateway is kept in order.
+  const auto mixed = ParseOffchainLookup(BuildOffchainLookupRevertUrls(
+      {"https://127.0.0.1/{sender}", "https://ccip-a.example.com/{sender}/{data}",
+       "http://ccip-b.example.com/", "https://ccip-c.example.com/post"}));
+  EXPECT_TRUE(mixed.has_value());
+  if (!mixed) return;
+  EXPECT_EQ(mixed->urls.size(), 2u);
+  EXPECT_EQ(mixed->urls[0], "https://ccip-a.example.com/{sender}/{data}");
+  EXPECT_EQ(mixed->urls[1], "https://ccip-c.example.com/post");
+
+  // All URLs unsafe -> whole lookup rejected.
+  EXPECT_FALSE(ParseOffchainLookup(BuildOffchainLookupRevertUrls(
+                   {"http://a.example.com/", "https://localhost/"}))
+                   .has_value());
+  // Zero URLs -> rejected.
+  EXPECT_FALSE(ParseOffchainLookup(BuildOffchainLookupRevertUrls({})).has_value());
+  // 17 URLs (> kMaxCcipReadUrls) -> rejected.
+  std::vector<std::string_view> many(17, "https://ccip.example.com/");
+  EXPECT_FALSE(ParseOffchainLookup(BuildOffchainLookupRevertUrls(many)).has_value());
+
+  // GET with {data}: both placeholders substituted, lowercase hex.
+  const auto get = BuildCcipReadRequest(*mixed, sender, 0);
+  EXPECT_TRUE(get.has_value());
+  if (get) {
+    EXPECT_EQ(get->url, "https://ccip-a.example.com/" + sender + "/0xaabb");
+    EXPECT_FALSE(get->use_post);
+    EXPECT_TRUE(get->json_body.empty());
+  }
+  // POST without {data}: JSON body carries sender + data.
+  const auto post = BuildCcipReadRequest(*mixed, sender, 1);
+  EXPECT_TRUE(post.has_value());
+  if (post) {
+    EXPECT_EQ(post->url, "https://ccip-c.example.com/post");
+    EXPECT_TRUE(post->use_post);
+    EXPECT_EQ(post->json_body,
+              R"({"data":"0xaabb","sender":")" + sender + R"("})");
+  }
+  // Checksummed / uppercase expected sender still matches (case-insensitive).
+  EXPECT_TRUE(BuildCcipReadRequest(*mixed,
+                                   "0X1111111111111111111111111111111111111111",
+                                   0)
+                  .has_value());
+  // Sender mismatch (EIP-3668 step 5) and out-of-range index.
+  EXPECT_FALSE(BuildCcipReadRequest(
+                   *mixed, "0x2222222222222222222222222222222222222222", 0)
+                   .has_value());
+  EXPECT_FALSE(BuildCcipReadRequest(*mixed, "not-an-address", 0).has_value());
+  EXPECT_FALSE(BuildCcipReadRequest(*mixed, sender, 2).has_value());
+
+  // Substitution must not be able to move the authority.
+  OffchainLookup crafted = *mixed;
+  crafted.urls = {"https://{sender}.example.com/x"};
+  // 0x... is a valid LDH label, so this stays on example.com: allowed.
+  EXPECT_TRUE(BuildCcipReadRequest(crafted, sender, 0).has_value());
+  crafted.urls = {"https://{data}/x"};  // host becomes "0xaabb" -> IPv4-ish
+  EXPECT_FALSE(BuildCcipReadRequest(crafted, sender, 0).has_value());
+  // Oversized callData in a GET template is bounded.
+  crafted.urls = {"https://ccip.example.com/{data}"};
+  crafted.call_data.assign(kMaxCcipReadUrlLength, 0xab);
+  EXPECT_FALSE(BuildCcipReadRequest(crafted, sender, 0).has_value());
+  // ...but the same payload over POST is fine (body, not URL).
+  crafted.urls = {"https://ccip.example.com/post"};
+  EXPECT_TRUE(BuildCcipReadRequest(crafted, sender, 0).has_value());
+}
+
+// ENSIP-11 chain-id bounds and the ENSIP-19 default EVM coin type.
+void TestEnsip11Bounds() {
+  EXPECT_FALSE(EvmChainIdToCoinType(0).has_value());
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(kMaxEnsip11ChainId)),
+            0xffffffffu);
+  EXPECT_FALSE(EvmChainIdToCoinType(kMaxEnsip11ChainId + 1).has_value());
+  EXPECT_FALSE(EvmChainIdToCoinType(0xffffffffu).has_value());
+  EXPECT_FALSE(EvmChainIdToCoinType(0x100000001ull).has_value());  // > u32
+  EXPECT_EQ(static_cast<uint32_t>(*EvmChainIdToCoinType(11155111)),
+            0x80aa36a7u);  // Sepolia
+
+  // Round-trip every boundary chain id.
+  for (uint64_t id : std::initializer_list<uint64_t>{2, 10, 8453, 42161, 0x7ffffffe,
+                      kMaxEnsip11ChainId}) {
+    const auto ct = EvmChainIdToCoinType(id);
+    EXPECT_TRUE(ct.has_value());
+    if (ct) EXPECT_EQ(static_cast<uint64_t>(*CoinTypeToEvmChainId(*ct)), id);
+  }
+
+  // kDefaultEvm (0x80000000) is EVM but names no single chain.
+  EXPECT_EQ(static_cast<uint32_t>(CoinType::kDefaultEvm), 0x80000000u);
+  EXPECT_TRUE(IsEvmCoinType(CoinType::kDefaultEvm));
+  EXPECT_FALSE(CoinTypeToEvmChainId(CoinType::kDefaultEvm).has_value());
+  const std::string evm = "0x1111111111111111111111111111111111111111";
+  const auto enc = EncodeCoinAddress(CoinType::kDefaultEvm, evm);
+  EXPECT_TRUE(enc.has_value());
+  if (enc) EXPECT_EQ(*DecodeCoinAddress(CoinType::kDefaultEvm, *enc), evm);
+
+  // ENSIP-19 reverse names: default and an L2.
+  const auto def = BuildReverseNode(CoinType::kDefaultEvm, evm);
+  EXPECT_TRUE(def.has_value());
+  if (def) {
+    EXPECT_EQ(def->name,
+              "1111111111111111111111111111111111111111.default.reverse");
+    EXPECT_EQ(ToHex(def->node), ToHex(*NamehashAllowLongLabels(def->name)));
+  }
+  const auto base = BuildReverseNode(CoinType::kBase, evm);
+  EXPECT_TRUE(base.has_value());
+  if (base) {
+    EXPECT_EQ(base->name,
+              "1111111111111111111111111111111111111111.80002105.reverse");
+  }
+
+  // addr(bytes32,uint256) encodes the full 32-bit coin type for the max id.
+  const Hash256 node = *Namehash("foo.eth");
+  const auto call = EncodeAddrCalldata(node, *EvmChainIdToCoinType(kMaxEnsip11ChainId));
+  EXPECT_TRUE(call.has_value());
+  if (call) {
+    EXPECT_EQ(call->size(), 4u + 32u + 32u);
+    EXPECT_EQ(ToHex(std::vector<uint8_t>(call->end() - 4, call->end())),
+              "0xffffffff");
+  }
+}
+
+// Invisible / default-ignorable padding and UTS-46 alternate dots.
+void TestNameGuardInvisible() {
+  struct Case {
+    char32_t cp;
+    NameRejectReason reason;
+  };
+  const Case cases[] = {
+      {0x00AD, NameRejectReason::kInvisibleCharacter},   // soft hyphen
+      {0x034F, NameRejectReason::kInvisibleCharacter},   // CGJ
+      {0x115F, NameRejectReason::kInvisibleCharacter},   // Hangul filler
+      {0x180E, NameRejectReason::kInvisibleCharacter},   // Mongolian VS
+      {0x2062, NameRejectReason::kInvisibleCharacter},   // invisible times
+      {0x3164, NameRejectReason::kInvisibleCharacter},   // Hangul filler
+      {0xFE0F, NameRejectReason::kInvisibleCharacter},   // VS16
+      {0xFFA0, NameRejectReason::kInvisibleCharacter},   // halfwidth filler
+      {0x1D173, NameRejectReason::kInvisibleCharacter},  // musical format
+      {0xE0041, NameRejectReason::kInvisibleCharacter},  // TAG LATIN A
+      {0xE0100, NameRejectReason::kInvisibleCharacter},  // VS17
+      {0x2060, NameRejectReason::kZeroWidth},            // word joiner
+      {0x061C, NameRejectReason::kBidiOverride},         // Arabic letter mark
+      {0x3002, NameRejectReason::kAlternateDot},         // ideographic stop
+      {0xFF0E, NameRejectReason::kAlternateDot},         // fullwidth stop
+      {0xFF61, NameRejectReason::kAlternateDot},         // halfwidth stop
+  };
+  for (const Case& c : cases) {
+    // Middle of a label, and replacing the dot.
+    ExpectName("vita" + Utf8({c.cp}) + "lik.eth", NameDisplayStatus::kRejected,
+               c.reason);
+    ExpectName("vitalik" + Utf8({c.cp}) + "eth", NameDisplayStatus::kRejected,
+               c.reason);
+  }
+  // Fullwidth Latin letters render like ASCII but are non-ASCII.
+  ExpectName(Utf8({0xFF56, 0xFF49}) + "talik.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kMixedScript);
+  // Greek omicron in a Latin label.
+  ExpectName("g" + Utf8({0x03BF}) + "ogle.eth", NameDisplayStatus::kRejected,
+             NameRejectReason::kMixedScript);
+  // Surrogate code point encoded as UTF-8 (CESU-8) is invalid.
+  ExpectName(std::string("a\xed\xa0\x80.eth"), NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+  // Above U+10FFFF.
+  ExpectName(std::string("a\xf4\x90\x80\x80.eth"), NameDisplayStatus::kRejected,
+             NameRejectReason::kInvalidUtf8);
+}
+
+// Address poisoning across hex / bech32 / base58 and display shortening.
+void TestPoisoningMultichain() {
+  auto risk = [](std::string_view a, std::string_view b) {
+    return static_cast<int>(DetectAddressPoisoning(a, b));
+  };
+  const int kHigh = static_cast<int>(PoisoningRisk::kHigh);
+  const int kNone = static_cast<int>(PoisoningRisk::kNone);
+
+  // EIP-55 checksum casing is not entropy.
+  const char* evm_known = "0x52908400098527886E0F7030069857D2E4169EE7";
+  EXPECT_EQ(risk("0x5290840009852788000000000000000000009ee7", evm_known), kHigh);
+  EXPECT_EQ(risk("0x52908400098527886e0f7030069857d2e4169ee7", evm_known), kNone);
+  // Missing 0x on the candidate still compares.
+  EXPECT_EQ(risk("5290000000000000000000000000000000009ee7", evm_known), kHigh);
+  // Surrounding whitespace (copy/paste) is ignored.
+  EXPECT_EQ(risk("  0x5290000000000000000000000000000000009EE7\n", evm_known),
+            kHigh);
+  // Only prefix, or only suffix, matching is not flagged.
+  EXPECT_EQ(risk("0x5290ffffffffffffffffffffffffffffffffffff", evm_known), kNone);
+  EXPECT_EQ(risk("0xffffffffffffffffffffffffffffffffffff9ee7", evm_known), kNone);
+  // 3+4 is below the threshold; "0x" must never count as a matched prefix.
+  EXPECT_EQ(risk("0x529f000000000000000000000000000000009ee7", evm_known), kNone);
+  // Odd-length / non-hex garbage never matches.
+  EXPECT_EQ(risk("0x5290840009852788000000000000000000009ee", evm_known), kNone);
+
+  // Bitcoin bech32: `bc1q` is stripped so it cannot satisfy the prefix.
+  const char* btc_known = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+  EXPECT_EQ(risk("bc1qar0sqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5mdq", btc_known), kHigh);
+  EXPECT_EQ(risk("BC1QAR0SQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ5MDQ", btc_known), kHigh);
+  EXPECT_EQ(risk("bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5mdq", btc_known), kNone);
+  // Mixed-case bech32 is invalid (BIP-173) and never compared.
+  EXPECT_EQ(risk("bc1qAR0sqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5mdq", btc_known), kNone);
+  // Different witness version / network never match.
+  EXPECT_EQ(risk("bc1par0sqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5mdq", btc_known), kNone);
+  EXPECT_EQ(risk("tb1qar0sqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5mdq", btc_known), kNone);
+
+  // Solana base58 is case-sensitive.
+  const char* sol_known = "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV";
+  EXPECT_EQ(risk("7EcDzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzLtV", sol_known), kNone);
+  EXPECT_EQ(risk("7EcDzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzFLtV", sol_known), kHigh);
+  EXPECT_EQ(risk("7ecdzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzFLtV", sol_known), kNone);
+  // Kinds never cross-match.
+  EXPECT_EQ(risk(sol_known, evm_known), kNone);
+  EXPECT_EQ(risk(btc_known, evm_known), kNone);
+
+  // Address-book scan.
+  const std::string_view book[] = {sol_known, btc_known, evm_known};
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoningInList(
+                "0x5290000000000000000000000000000000009ee7", book)),
+            kHigh);
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoningInList(evm_known, book)),
+            kNone);
+  EXPECT_EQ(static_cast<int>(DetectAddressPoisoningInList(
+                evm_known, std::span<const std::string_view>())),
+            kNone);
+
+  // Display shortening keeps the chain prefix out of the entropy budget
+  // (brave/brave-browser#47416 test plan).
+  EXPECT_EQ(ShortenAddressForDisplay(btc_known), "bc1qar0s***5mdq");
+  EXPECT_EQ(ShortenAddressForDisplay(
+                "0x1111222233334444555566667777888899990000"),
+            "0x1111***0000");
+  EXPECT_EQ(ShortenAddressForDisplay(sol_known), "7EcD***FLtV");
+  EXPECT_EQ(ShortenAddressForDisplay(sol_known, 6), "7EcDhS***wCFLtV");
+  EXPECT_EQ(ShortenAddressForDisplay("0xabc"), "0xabc");
+  EXPECT_EQ(ShortenAddressForDisplay(""), "");
+  EXPECT_EQ(ShortenAddressForDisplay(evm_known, 0), evm_known);
+}
+
+// Deterministic structure-aware fuzz smoke test. Under ASan/UBSan this
+// catches out-of-bounds reads and overflow in the ABI / UTF-8 parsers; in
+// brave-core the same entry points belong in a libFuzzer target.
+void TestFuzzSmoke() {
+  uint64_t state = 0x9e3779b97f4a7c15ull;
+  auto next = [&state]() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+  };
+  const auto seed = BuildOffchainLookupRevertUrls(
+      {"https://a.example.com/{sender}/{data}", "https://b.example.com/"});
+  size_t parsed_ok = 0;
+  for (int iter = 0; iter < 20000; ++iter) {
+    std::vector<uint8_t> buf = seed;
+    const size_t mutations = 1 + next() % 8;
+    for (size_t m = 0; m < mutations; ++m) {
+      const size_t pos = next() % buf.size();
+      switch (next() % 4) {
+        case 0:
+          buf[pos] = static_cast<uint8_t>(next());
+          break;
+        case 1:
+          buf[pos] = 0xff;
+          break;
+        case 2:
+          buf.resize(pos + 1);
+          break;
+        default:
+          buf.insert(buf.begin() + static_cast<std::ptrdiff_t>(pos), 32, 0);
+          break;
+      }
+    }
+    if (const auto lookup = ParseOffchainLookup(buf)) {
+      ++parsed_ok;
+      for (const auto& url : lookup->urls) {
+        if (!IsSafeCcipReadGatewayUrl(url)) ++g_failed;
+      }
+      for (size_t i = 0; i < lookup->urls.size(); ++i) {
+        (void)BuildCcipReadRequest(*lookup, lookup->sender, i);
+      }
+    }
+    (void)DecodeAbiString(buf);
+    const std::string_view as_text(reinterpret_cast<const char*>(buf.data()),
+                                   buf.size());
+    (void)ValidateNameForDisplay(as_text);
+    (void)IsSafeCcipReadGatewayUrl(as_text);
+    (void)DetectAddressPoisoning(as_text, "0x1111111111111111111111111111111111111111");
+    (void)ShortenAddressForDisplay(as_text);
+  }
+  // Some mutations leave the payload valid; all of them must stay in-bounds.
+  EXPECT_TRUE(parsed_ok > 0);
+}
 }  // namespace
 
 int main() {
@@ -759,7 +1177,13 @@ int main() {
   RUN_TEST(TestAdversarial);
   RUN_TEST(TestBenchmark);
   RUN_TEST(TestNameGuard);
+  RUN_TEST(TestCcipReadGatewayPolicy);
+  RUN_TEST(TestCcipReadRequest);
+  RUN_TEST(TestEnsip11Bounds);
+  RUN_TEST(TestNameGuardInvisible);
+  RUN_TEST(TestPoisoningMultichain);
+  RUN_TEST(TestFuzzSmoke);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "12 test cases.\n";
+            << g_test_cases << " test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

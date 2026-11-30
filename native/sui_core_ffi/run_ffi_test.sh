@@ -16,7 +16,7 @@ SAN_FLAGS=()
 if [[ "$SANITIZE" != "0" ]]; then
   SAN_FLAGS=(-O2 -fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
-"$CXX" -std=c++20 -O2 -Wall -Wextra -Werror \
+"$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wextra-semi -Wimplicit-fallthrough \
   "${SAN_FLAGS[@]}" \
   -I "$CRATE/include" \
   "$CRATE/tests/sui_core_ffi_unittest.cc" \

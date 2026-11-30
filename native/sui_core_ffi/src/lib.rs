@@ -1,16 +1,39 @@
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! Brave-core-style Rust library for Sui address normalization, a
 //! deterministic gasless Circle USDC `send_funds` intent preview, and
 //! official Sui Nautilus TEE envelope verification.
 //!
-//! The C ABI (`extern "C"`) never panics across the FFI boundary: every
-//! entry point is wrapped in `catch_unwind` and returns a `SUI_FFI_*`
-//! status code.
+//! FFI boundary contract (see `include/brave_wallet/sui_core_ffi.h`):
+//! - Every entry point is `unsafe extern "C"` with a documented `# Safety`
+//!   section; pointer validity is the caller's obligation, and every
+//!   pointer/length pair is still checked for null, `isize::MAX` overflow
+//!   and the empty-slice case before a slice is formed.
+//! - Every entry point runs inside `catch_unwind` and maps a panic to
+//!   `SUI_FFI_INTERNAL`. The code paths are written to be panic-free
+//!   (checked arithmetic, no indexing past validated bounds), so this is
+//!   defense in depth: Chromium builds Rust with `panic = "abort"`, where
+//!   `catch_unwind` cannot help.
+//! - Only caller-owned buffers are written; no Rust allocation crosses the
+//!   boundary, so there is nothing for C++ to free.
+//!
+//! In brave-core the same API would sit behind a `#[cxx::bridge]` (as in
+//! components/brave_wallet/common/lib.rs); the plain C ABI here keeps the
+//! standalone C++ test free of a cxx build step.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(clippy::arithmetic_side_effects)]
 
 use blake2::{
     digest::{consts::U32, Digest},
     Blake2b,
 };
 use ed25519_dalek::{Signature, VerifyingKey};
+use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 type Blake2b256 = Blake2b<U32>;
@@ -66,6 +89,60 @@ fn ffi_guard(f: impl FnOnce() -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(SUI_FFI_INTERNAL)
 }
 
+/// Fixed-capacity byte writer: every append is bounds- and
+/// overflow-checked, so formatting code never indexes past its buffer.
+struct BoundedWriter<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> BoundedWriter<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, len: 0 }
+    }
+
+    fn put(&mut self, chunk: &[u8]) -> Result<(), i32> {
+        let end = self
+            .len
+            .checked_add(chunk.len())
+            .ok_or(SUI_FFI_BUFFER_TOO_SMALL)?;
+        let dst = self
+            .buf
+            .get_mut(self.len..end)
+            .ok_or(SUI_FFI_BUFFER_TOO_SMALL)?;
+        dst.copy_from_slice(chunk);
+        self.len = end;
+        Ok(())
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+/// Decimal digits of `value` (no allocation). Returns the digit buffer
+/// and the number of leading bytes that are used.
+fn u64_decimal(mut value: u64) -> ([u8; 20], usize) {
+    // u64::MAX has 20 decimal digits.
+    let mut rev = [0u8; 20];
+    let mut n = 0usize;
+    loop {
+        let Some(slot) = rev.get_mut(n) else { break };
+        // `value % 10` is always < 10, so the cast and add cannot overflow.
+        *slot = b'0' | (value % 10) as u8;
+        n = n.saturating_add(1);
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let mut out = [0u8; 20];
+    for (dst, src) in out.iter_mut().zip(rev[..n].iter().rev()) {
+        *dst = *src;
+    }
+    (out, n)
+}
+
 fn bcs_uleb128(mut value: u64, out: &mut Vec<u8>) {
     loop {
         let mut byte = (value & 0x7f) as u8;
@@ -107,7 +184,7 @@ pub fn normalize_sui_address(input: &str) -> Result<[u8; 32], i32> {
         return Err(SUI_FFI_INVALID_ADDRESS);
     }
     let mut padded = String::with_capacity(64);
-    padded.extend(std::iter::repeat('0').take(64 - hex.len()));
+    padded.extend(std::iter::repeat('0').take(64usize.saturating_sub(hex.len())));
     padded.push_str(&hex.to_ascii_lowercase());
     let mut out = [0u8; 32];
     hex::decode_to_slice(padded, &mut out).map_err(|_| SUI_FFI_INVALID_ADDRESS)?;
@@ -154,75 +231,31 @@ pub fn is_zero_sui_address(bytes: &[u8; 32]) -> bool {
 /// Writes UTF-8 without a trailing NUL and returns the byte count.
 pub fn format_usdc_amount(units: u64, out: &mut [u8]) -> Result<usize, i32> {
     const SUFFIX: &[u8] = b" USDC";
-    let whole = units / USDC_SCALE;
+    let (whole, whole_len) = u64_decimal(units / USDC_SCALE);
+    // USDC_SCALE is 10^6, so the fraction always has exactly six digits.
     let frac = units % USDC_SCALE;
-    let mut whole_buf = [0u8; 20];
-    let mut wlen = 0usize;
-    let mut n = whole;
-    if n == 0 {
-        whole_buf[0] = b'0';
-        wlen = 1;
-    } else {
-        while n > 0 {
-            whole_buf[wlen] = b'0' + (n % 10) as u8;
-            wlen += 1;
-            n /= 10;
-        }
-        whole_buf[..wlen].reverse();
-    }
     let mut frac_digits = [b'0'; 6];
-    let mut f = frac;
-    for i in (0..6).rev() {
-        frac_digits[i] = b'0' + (f % 10) as u8;
-        f /= 10;
+    let (frac_raw, frac_raw_len) = u64_decimal(frac);
+    let pad = 6usize.saturating_sub(frac_raw_len);
+    for (dst, src) in frac_digits[pad..].iter_mut().zip(frac_raw[..frac_raw_len].iter()) {
+        *dst = *src;
     }
     let mut frac_len = 6usize;
-    while frac_len > 2 && frac_digits[frac_len - 1] == b'0' {
-        frac_len -= 1;
+    while frac_len > 2 && frac_digits.get(frac_len.saturating_sub(1)) == Some(&b'0') {
+        frac_len = frac_len.saturating_sub(1);
     }
-    let need = wlen + 1 + frac_len + SUFFIX.len();
-    if out.len() < need {
-        return Err(SUI_FFI_BUFFER_TOO_SMALL);
-    }
-    let mut i = 0usize;
-    out[i..i + wlen].copy_from_slice(&whole_buf[..wlen]);
-    i += wlen;
-    out[i] = b'.';
-    i += 1;
-    out[i..i + frac_len].copy_from_slice(&frac_digits[..frac_len]);
-    i += frac_len;
-    out[i..i + SUFFIX.len()].copy_from_slice(SUFFIX);
-    Ok(need)
+    let mut w = BoundedWriter::new(out);
+    w.put(&whole[..whole_len])?;
+    w.put(b".")?;
+    w.put(&frac_digits[..frac_len])?;
+    w.put(SUFFIX)?;
+    Ok(w.len())
 }
 
 pub fn format_usdc_amount_string(units: u64) -> String {
     let mut buf = [0u8; 40];
     let n = format_usdc_amount(units, &mut buf).expect("40-byte buffer holds any u64 USDC amount");
     String::from_utf8_lossy(&buf[..n]).into_owned()
-}
-
-fn write_u64(mut value: u64, out: &mut [u8]) -> Result<usize, i32> {
-    let mut tmp = [0u8; 20];
-    let mut n = 0usize;
-    if value == 0 {
-        if out.is_empty() {
-            return Err(SUI_FFI_BUFFER_TOO_SMALL);
-        }
-        out[0] = b'0';
-        return Ok(1);
-    }
-    while value > 0 {
-        tmp[n] = b'0' + (value % 10) as u8;
-        n += 1;
-        value /= 10;
-    }
-    if out.len() < n {
-        return Err(SUI_FFI_BUFFER_TOO_SMALL);
-    }
-    for i in 0..n {
-        out[i] = tmp[n - 1 - i];
-    }
-    Ok(n)
 }
 
 pub fn build_gasless_usdc_send_intent(
@@ -271,6 +304,7 @@ pub struct GaslessUsdcTxInspection {
     pub target: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the flat C ABI
 pub fn inspect_gasless_usdc_tx(
     sender: &str,
     recipient: &str,
@@ -314,6 +348,7 @@ pub fn inspect_gasless_usdc_tx(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the flat C ABI
 fn inspect_gasless_usdc_tx_into(
     sender: &str,
     recipient: &str,
@@ -374,49 +409,42 @@ fn inspect_gasless_usdc_tx_into(
 
     // Build the deterministic summary into a stack buffer, then copy.
     let mut tmp = [0u8; SUMMARY_BUFFER_LEN - 1];
-    let mut i = 0usize;
-    let mut put = |chunk: &[u8], i: &mut usize| -> Result<(), i32> {
-        if *i + chunk.len() > tmp.len() {
-            return Err(SUI_FFI_BUFFER_TOO_SMALL);
-        }
-        tmp[*i..*i + chunk.len()].copy_from_slice(chunk);
-        *i += chunk.len();
-        Ok(())
-    };
-    put(b"Send ", &mut i)?;
+    let mut w = BoundedWriter::new(&mut tmp);
+    w.put(b"Send ")?;
     let mut amt = [0u8; 40];
     let amt_n = format_usdc_amount(amount, &mut amt)?;
-    put(&amt[..amt_n], &mut i)?;
-    put(b"\nTarget: ", &mut i)?;
-    put(target.as_bytes(), &mut i)?;
-    put(b"\nCoin: ", &mut i)?;
-    put(coin_type.as_bytes(), &mut i)?;
-    put(b"\nFrom: ", &mut i)?;
-    put(format_sui_address(&sender_bytes).as_bytes(), &mut i)?;
-    put(b"\nTo: ", &mut i)?;
-    put(format_sui_address(&recipient_bytes).as_bytes(), &mut i)?;
-    put(b"\nSponsor: ", &mut i)?;
-    if let Some(ref s) = sponsor_formatted {
-        put(s.as_bytes(), &mut i)?;
-    } else {
-        put(b"none", &mut i)?;
+    w.put(&amt[..amt_n])?;
+    w.put(b"\nTarget: ")?;
+    w.put(target.as_bytes())?;
+    w.put(b"\nCoin: ")?;
+    w.put(coin_type.as_bytes())?;
+    w.put(b"\nFrom: ")?;
+    w.put(format_sui_address(&sender_bytes).as_bytes())?;
+    w.put(b"\nTo: ")?;
+    w.put(format_sui_address(&recipient_bytes).as_bytes())?;
+    w.put(b"\nSponsor: ")?;
+    match sponsor_formatted {
+        Some(ref s) => w.put(s.as_bytes())?,
+        None => w.put(b"none")?,
     }
-    put(b"\nGas budget: ", &mut i)?;
-    let mut num = [0u8; 20];
-    let n = write_u64(gas_budget_mist, &mut num)?;
-    put(&num[..n], &mut i)?;
-    put(b" MIST (cap ", &mut i)?;
-    let n = write_u64(cap, &mut num)?;
-    put(&num[..n], &mut i)?;
-    put(b" MIST)\nNetwork fee: $0.00 (Gas Sponsored)\nPermission: Transfers exact USDC amount only -- no token approvals or object drainage", &mut i)?;
+    w.put(b"\nGas budget: ")?;
+    let (num, n) = u64_decimal(gas_budget_mist);
+    w.put(&num[..n])?;
+    w.put(b" MIST (cap ")?;
+    let (num, n) = u64_decimal(cap);
+    w.put(&num[..n])?;
+    w.put(b" MIST)\nNetwork fee: $0.00 (Gas Sponsored)\nPermission: Transfers exact USDC amount only -- no token approvals or object drainage")?;
+    let i = w.len();
 
     // Caller buffer must hold the summary plus a trailing NUL.
-    if summary_out.len() < i + 1 {
-        *written = i + 1;
+    let needed = i.checked_add(1).ok_or(SUI_FFI_INTERNAL)?;
+    let Some(dst) = summary_out.get_mut(..needed) else {
+        *written = needed;
         return Err(SUI_FFI_BUFFER_TOO_SMALL);
-    }
-    summary_out[..i].copy_from_slice(&tmp[..i]);
-    summary_out[i] = 0;
+    };
+    let (body, nul) = dst.split_at_mut(i);
+    body.copy_from_slice(&tmp[..i]);
+    nul.fill(0);
     *written = i;
     Ok(())
 }
@@ -424,7 +452,7 @@ fn inspect_gasless_usdc_tx_into(
 /// Encode official Nautilus `IntentMessage { intent, timestamp_ms, data: T }`
 /// where `payload` is the already-BCS-encoded `T`.
 pub fn encode_nautilus_intent_message(intent: u8, timestamp_ms: u64, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + 8 + payload.len());
+    let mut out = Vec::with_capacity(payload.len().saturating_add(9));
     out.push(intent);
     out.extend_from_slice(&timestamp_ms.to_le_bytes());
     out.extend_from_slice(payload);
@@ -460,35 +488,46 @@ pub fn verify_nautilus_envelope(
 }
 
 
+/// Largest BCS string length accepted when re-parsing an intent.
+const MAX_BCS_STRING_LEN: u64 = 1024;
+
+/// Reads a canonical BCS ULEB128 length. BCS requires the minimal encoding
+/// and a value that fits in u32; a non-minimal encoding (e.g. `0x80 0x00`
+/// for 0) would let two different byte strings describe the same intent
+/// and therefore produce two different digests for one transfer.
 fn read_uleb128(data: &[u8], cursor: &mut usize) -> Result<usize, i32> {
     let mut result: u64 = 0;
-    let mut shift = 0;
-    loop {
-        if *cursor >= data.len() || shift >= 64 {
-            return Err(SUI_FFI_INVALID_ARGUMENT);
-        }
-        let byte = data[*cursor];
-        *cursor += 1;
-        result |= u64::from(byte & 0x7f) << shift;
+    for shift in [0u32, 7, 14, 21, 28] {
+        let byte = *data.get(*cursor).ok_or(SUI_FFI_INVALID_ARGUMENT)?;
+        *cursor = cursor.checked_add(1).ok_or(SUI_FFI_INVALID_ARGUMENT)?;
+        let digit = u64::from(byte & 0x7f);
+        result |= digit.checked_shl(shift).ok_or(SUI_FFI_INVALID_ARGUMENT)?;
         if byte & 0x80 == 0 {
-            break;
+            // A zero final byte after at least one continuation byte is a
+            // non-minimal encoding.
+            if byte == 0 && shift != 0 {
+                return Err(SUI_FFI_INVALID_ARGUMENT);
+            }
+            if result > u64::from(u32::MAX) || result > MAX_BCS_STRING_LEN {
+                return Err(SUI_FFI_INVALID_ARGUMENT);
+            }
+            return usize::try_from(result).map_err(|_| SUI_FFI_INVALID_ARGUMENT);
         }
-        shift += 7;
     }
-    if result > 1024 {
-        return Err(SUI_FFI_INVALID_ARGUMENT);
-    }
-    Ok(result as usize)
+    // More than five bytes cannot encode a u32.
+    Err(SUI_FFI_INVALID_ARGUMENT)
+}
+
+fn take<'a>(data: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [u8], i32> {
+    let end = cursor.checked_add(len).ok_or(SUI_FFI_INVALID_ARGUMENT)?;
+    let bytes = data.get(*cursor..end).ok_or(SUI_FFI_INVALID_ARGUMENT)?;
+    *cursor = end;
+    Ok(bytes)
 }
 
 fn read_bcs_string<'a>(data: &'a [u8], cursor: &mut usize) -> Result<&'a str, i32> {
     let len = read_uleb128(data, cursor)?;
-    let start = *cursor;
-    if start > data.len() || data.len() - start < len {
-        return Err(SUI_FFI_INVALID_ARGUMENT);
-    }
-    let bytes = &data[start..start + len];
-    *cursor = start + len;
+    let bytes = take(data, cursor, len)?;
     std::str::from_utf8(bytes).map_err(|_| SUI_FFI_INVALID_ARGUMENT)
 }
 
@@ -511,16 +550,22 @@ pub fn verify_gasless_usdc_transfer_bounds(bcs: &[u8]) -> Result<(), i32> {
     if bcs.len().saturating_sub(cursor) != 32 + 32 + 8 {
         return Err(SUI_FFI_INVALID_ARGUMENT);
     }
-    let _sender = &bcs[cursor..cursor + 32];
-    cursor += 32;
-    let _recipient = &bcs[cursor..cursor + 32];
-    cursor += 32;
-    let amount_bytes: [u8; 8] = bcs[cursor..cursor + 8]
+    let sender = take(bcs, &mut cursor, 32)?;
+    let recipient = take(bcs, &mut cursor, 32)?;
+    // The builder never emits the zero address; a preview that names it is
+    // either corrupt or crafted (funds sent to 0x0 are unrecoverable).
+    if sender.iter().all(|b| *b == 0) || recipient.iter().all(|b| *b == 0) {
+        return Err(SUI_FFI_ZERO_ADDRESS);
+    }
+    let amount_bytes: [u8; 8] = take(bcs, &mut cursor, 8)?
         .try_into()
         .map_err(|_| SUI_FFI_INVALID_ARGUMENT)?;
     let amount = u64::from_le_bytes(amount_bytes);
     if amount < MIN_USDC_BASE_UNITS {
         return Err(SUI_FFI_AMOUNT_TOO_SMALL);
+    }
+    if cursor != bcs.len() {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
     }
     Ok(())
 }
@@ -538,23 +583,56 @@ pub fn decode_nautilus_intent_scope(message: &[u8]) -> Result<(u8, u64), i32> {
     Ok((intent, u64::from_le_bytes(ts_bytes)))
 }
 
-fn cstr<'a>(ptr: *const i8) -> Result<&'a str, i32> {
+fn cstr<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
     if ptr.is_null() {
         return Err(SUI_FFI_INVALID_ARGUMENT);
     }
-    // Safety: caller supplies a NUL-terminated string, or we return an error.
+    // SAFETY: `ptr` is non-null and, per every caller's `# Safety` contract,
+    // points to a NUL-terminated string that outlives this call.
     let bytes = unsafe { std::ffi::CStr::from_ptr(ptr) };
     bytes.to_str().map_err(|_| SUI_FFI_INVALID_ARGUMENT)
 }
 
+/// Builds a byte slice from a C pointer/length pair without UB:
+/// `len == 0` yields `&[]` even for a null pointer (`slice::from_raw_parts`
+/// requires a non-null pointer even for empty slices), a null pointer with
+/// a non-zero length is rejected, and lengths above `isize::MAX` are
+/// rejected as required by `slice::from_raw_parts`.
+///
+/// # Safety
+/// If `ptr` is non-null and `len > 0`, `ptr` must be valid for reads of
+/// `len` bytes for the lifetime `'a`.
+unsafe fn byte_slice<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], i32> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() || len > isize::MAX as usize {
+        return Err(SUI_FFI_INVALID_ARGUMENT);
+    }
+    // SAFETY: non-null, `len <= isize::MAX`, `u8` has alignment 1, and the
+    // caller guarantees `len` readable bytes for `'a`.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Normalizes `input` (optional `0x`, 1..=64 hex digits) into the canonical
+/// 66-byte `0x` + 64 lowercase hex form plus a trailing NUL.
+///
+/// # Safety
+/// `input` must be null or a valid NUL-terminated string. `out` must be null
+/// or valid for writes of `out_len` bytes.
 #[no_mangle]
-pub extern "C" fn sui_normalize_address(input: *const i8, out: *mut i8, out_len: usize) -> i32 {
+pub unsafe extern "C" fn sui_normalize_address(
+    input: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> i32 {
     ffi_guard(|| {
         let input = match cstr(input) {
             Ok(s) => s,
             Err(e) => return e,
         };
-        if out.is_null() || out_len < 67 {
+        const NEEDED: usize = 67; // "0x" + 64 hex + NUL
+        if out.is_null() || out_len < NEEDED {
             return SUI_FFI_BUFFER_TOO_SMALL;
         }
         let bytes = match normalize_sui_address(input) {
@@ -562,20 +640,33 @@ pub extern "C" fn sui_normalize_address(input: *const i8, out: *mut i8, out_len:
             Err(e) => return e,
         };
         let formatted = format_sui_address(&bytes);
-        // formatted is 66 chars; write NUL at 66.
-        let bytes_out = formatted.as_bytes();
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes_out.as_ptr(), out as *mut u8, 66);
-            *out.add(66) = 0;
+        let src = formatted.as_bytes();
+        if src.len() != NEEDED - 1 {
+            return SUI_FFI_INTERNAL;
         }
+        // SAFETY: `out` is non-null and valid for `out_len >= NEEDED` bytes
+        // (caller contract); `src` is a distinct Rust allocation.
+        let dst = unsafe { std::slice::from_raw_parts_mut(out.cast::<u8>(), NEEDED) };
+        dst[..src.len()].copy_from_slice(src);
+        dst[src.len()] = 0;
         SUI_FFI_OK
     })
 }
 
+/// Builds the deterministic BCS preview of a gasless USDC `send_funds`
+/// intent and its Blake2b-256 digest.
+///
+/// On `SUI_FFI_BUFFER_TOO_SMALL`, `*bcs_len` holds the required size.
+///
+/// # Safety
+/// `sender`/`recipient` must be null or valid NUL-terminated strings.
+/// `bcs_len` must be null or valid for reads and writes of one `usize`.
+/// `bcs_out` must be null or valid for writes of `*bcs_len` bytes.
+/// `digest_out` must be null or valid for writes of 32 bytes.
 #[no_mangle]
-pub extern "C" fn sui_build_gasless_usdc_send_intent(
-    sender: *const i8,
-    recipient: *const i8,
+pub unsafe extern "C" fn sui_build_gasless_usdc_send_intent(
+    sender: *const c_char,
+    recipient: *const c_char,
     amount_base_units: u64,
     bcs_out: *mut u8,
     bcs_len: *mut usize,
@@ -593,29 +684,39 @@ pub extern "C" fn sui_build_gasless_usdc_send_intent(
         if bcs_len.is_null() {
             return SUI_FFI_INVALID_ARGUMENT;
         }
-        let (bcs, digest) = match build_gasless_usdc_send_intent(sender, recipient, amount_base_units)
-        {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
+        let (bcs, digest) =
+            match build_gasless_usdc_send_intent(sender, recipient, amount_base_units) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
         let needed = bcs.len();
-        unsafe {
-            if bcs_out.is_null() || *bcs_len < needed {
-                *bcs_len = needed;
-                return SUI_FFI_BUFFER_TOO_SMALL;
-            }
-            std::ptr::copy_nonoverlapping(bcs.as_ptr(), bcs_out, needed);
-            *bcs_len = needed;
-            if !digest_out.is_null() {
-                std::ptr::copy_nonoverlapping(digest.as_ptr(), digest_out, 32);
-            }
+        // SAFETY: `bcs_len` is non-null and valid for read/write (contract).
+        let available = unsafe { *bcs_len };
+        // SAFETY: as above.
+        unsafe { *bcs_len = needed };
+        if bcs_out.is_null() || available < needed {
+            return SUI_FFI_BUFFER_TOO_SMALL;
+        }
+        // SAFETY: `bcs_out` is non-null and valid for `available >= needed`
+        // bytes; it cannot overlap the Rust-owned `bcs` vector.
+        unsafe { std::ptr::copy_nonoverlapping(bcs.as_ptr(), bcs_out, needed) };
+        if !digest_out.is_null() {
+            // SAFETY: non-null and valid for 32 bytes (contract).
+            unsafe { std::ptr::copy_nonoverlapping(digest.as_ptr(), digest_out, 32) };
         }
         SUI_FFI_OK
     })
 }
 
+/// Verifies an official Sui Nautilus enclave signature over
+/// `IntentMessage { intent_scope, timestamp_ms, payload }`.
+///
+/// # Safety
+/// Each pointer must be null or valid for reads of its paired length.
+/// A null pointer is accepted only with a zero length (empty payload).
 #[no_mangle]
-pub extern "C" fn sui_verify_nautilus_envelope(
+#[allow(clippy::too_many_arguments)] // flat C ABI
+pub unsafe extern "C" fn sui_verify_nautilus_envelope(
     intent_scope: u8,
     timestamp_ms: u64,
     payload: *const u8,
@@ -626,33 +727,43 @@ pub extern "C" fn sui_verify_nautilus_envelope(
     signature_len: usize,
 ) -> i32 {
     ffi_guard(|| {
-        if payload_len > 0 && payload.is_null() {
-            return SUI_FFI_INVALID_ARGUMENT;
-        }
-        if enclave_public_key.is_null() || signature.is_null() {
-            return SUI_FFI_INVALID_ARGUMENT;
-        }
-        let payload_slice = unsafe { std::slice::from_raw_parts(payload, payload_len) };
-        let pk = unsafe { std::slice::from_raw_parts(enclave_public_key, enclave_public_key_len) };
-        let sig = unsafe { std::slice::from_raw_parts(signature, signature_len) };
-        match verify_nautilus_envelope(intent_scope, timestamp_ms, payload_slice, pk, sig) {
+        // SAFETY: each pair follows this function's `# Safety` contract;
+        // `byte_slice` handles null, empty and oversize lengths.
+        let slices = unsafe {
+            (
+                byte_slice(payload, payload_len),
+                byte_slice(enclave_public_key, enclave_public_key_len),
+                byte_slice(signature, signature_len),
+            )
+        };
+        let (payload, pk, sig) = match slices {
+            (Ok(p), Ok(k), Ok(s)) => (p, k, s),
+            _ => return SUI_FFI_INVALID_ARGUMENT,
+        };
+        match verify_nautilus_envelope(intent_scope, timestamp_ms, payload, pk, sig) {
             Ok(()) => SUI_FFI_OK,
             Err(e) => e,
         }
     })
 }
 
-
+/// Strictly re-parses a gasless USDC intent produced by
+/// `sui_build_gasless_usdc_send_intent` (canonical ULEB128, official
+/// target and coin type, non-zero addresses, no trailing bytes).
+///
+/// # Safety
+/// `bcs` must be null or valid for reads of `bcs_len` bytes.
 #[no_mangle]
-pub extern "C" fn sui_verify_gasless_usdc_transfer_bounds(
+pub unsafe extern "C" fn sui_verify_gasless_usdc_transfer_bounds(
     bcs: *const u8,
     bcs_len: usize,
 ) -> i32 {
     ffi_guard(|| {
-        if bcs_len == 0 || bcs.is_null() {
-            return SUI_FFI_INVALID_ARGUMENT;
-        }
-        let slice = unsafe { std::slice::from_raw_parts(bcs, bcs_len) };
+        // SAFETY: caller contract above; `byte_slice` validates the pair.
+        let slice = match unsafe { byte_slice(bcs, bcs_len) } {
+            Ok(s) if !s.is_empty() => s,
+            _ => return SUI_FFI_INVALID_ARGUMENT,
+        };
         match verify_gasless_usdc_transfer_bounds(slice) {
             Ok(()) => SUI_FFI_OK,
             Err(e) => e,
@@ -660,24 +771,35 @@ pub extern "C" fn sui_verify_gasless_usdc_transfer_bounds(
     })
 }
 
+/// Reads `intent_scope` and `timestamp_ms` from a Nautilus IntentMessage.
+///
+/// # Safety
+/// `message` must be null or valid for reads of `message_len` bytes.
+/// `intent_scope_out` / `timestamp_ms_out` must be null or valid for one
+/// write of their type (`timestamp_ms_out` need not be 8-byte aligned).
 #[no_mangle]
-pub extern "C" fn sui_decode_nautilus_intent_scope(
+pub unsafe extern "C" fn sui_decode_nautilus_intent_scope(
     message: *const u8,
     message_len: usize,
     intent_scope_out: *mut u8,
     timestamp_ms_out: *mut u64,
 ) -> i32 {
     ffi_guard(|| {
-        if message_len == 0 || message.is_null() || intent_scope_out.is_null() || timestamp_ms_out.is_null()
-        {
+        if intent_scope_out.is_null() || timestamp_ms_out.is_null() {
             return SUI_FFI_INVALID_ARGUMENT;
         }
-        let slice = unsafe { std::slice::from_raw_parts(message, message_len) };
+        // SAFETY: caller contract above; `byte_slice` validates the pair.
+        let slice = match unsafe { byte_slice(message, message_len) } {
+            Ok(s) if !s.is_empty() => s,
+            _ => return SUI_FFI_INVALID_ARGUMENT,
+        };
         match decode_nautilus_intent_scope(slice) {
             Ok((intent, ts)) => {
+                // SAFETY: both outs are non-null and writable (contract);
+                // `write_unaligned` tolerates a packed `u64` destination.
                 unsafe {
-                    *intent_scope_out = intent;
-                    *timestamp_ms_out = ts;
+                    intent_scope_out.write(intent);
+                    timestamp_ms_out.write_unaligned(ts);
                 }
                 SUI_FFI_OK
             }
@@ -686,26 +808,38 @@ pub extern "C" fn sui_decode_nautilus_intent_scope(
     })
 }
 
-
-fn cstr_opt<'a>(ptr: *const i8) -> Result<Option<&'a str>, i32> {
+fn cstr_opt<'a>(ptr: *const c_char) -> Result<Option<&'a str>, i32> {
     if ptr.is_null() {
         return Ok(None);
     }
     cstr(ptr).map(Some)
 }
 
+/// Inspects a gasless USDC transfer and writes a human-readable,
+/// NUL-terminated summary plus the intent digest. Never signs.
+///
+/// On success and on `SUI_FFI_BUFFER_TOO_SMALL`, `*summary_len` holds the
+/// required size including the NUL.
+///
+/// # Safety
+/// String arguments must be null or valid NUL-terminated strings
+/// (`sender`/`recipient` must be non-null). `summary_len` must be null or
+/// valid for reads and writes of one `usize`. `summary_out` must be null or
+/// valid for writes of `*summary_len` bytes. `digest_out` must be null or
+/// valid for writes of 32 bytes.
 #[no_mangle]
-pub extern "C" fn sui_inspect_gasless_usdc_tx(
-    sender: *const i8,
-    recipient: *const i8,
-    sponsor: *const i8,
+#[allow(clippy::too_many_arguments)] // flat C ABI
+pub unsafe extern "C" fn sui_inspect_gasless_usdc_tx(
+    sender: *const c_char,
+    recipient: *const c_char,
+    sponsor: *const c_char,
     amount_base_units: u64,
-    coin_type: *const i8,
-    target: *const i8,
+    coin_type: *const c_char,
+    target: *const c_char,
     gas_budget_mist: u64,
     max_gas_budget_mist: u64,
     flags: u32,
-    summary_out: *mut i8,
+    summary_out: *mut c_char,
     summary_len: *mut usize,
     digest_out: *mut u8,
 ) -> i32 {
@@ -736,6 +870,7 @@ pub extern "C" fn sui_inspect_gasless_usdc_tx(
         let available = if summary_out.is_null() {
             0
         } else {
+            // SAFETY: `summary_len` is non-null and readable (contract).
             unsafe { *summary_len }
         };
         // Use a stack scratch buffer so a too-small or null caller buffer can
@@ -743,7 +878,7 @@ pub extern "C" fn sui_inspect_gasless_usdc_tx(
         let mut scratch = [0u8; SUMMARY_BUFFER_LEN];
         let mut written = 0usize;
         let mut digest = [0u8; 32];
-        match inspect_gasless_usdc_tx_into(
+        if let Err(e) = inspect_gasless_usdc_tx_into(
             sender,
             recipient,
             sponsor,
@@ -757,21 +892,27 @@ pub extern "C" fn sui_inspect_gasless_usdc_tx(
             &mut written,
             &mut digest,
         ) {
-            Ok(()) => {}
-            Err(e) => return e,
+            return e;
         }
-        let needed = written + 1; // trailing NUL
-        unsafe {
-            *summary_len = needed;
+        let Some(needed) = written.checked_add(1) else {
+            return SUI_FFI_INTERNAL;
+        }; // trailing NUL
+        if needed > scratch.len() {
+            return SUI_FFI_INTERNAL;
         }
+        // SAFETY: `summary_len` is non-null and writable (contract).
+        unsafe { *summary_len = needed };
         if summary_out.is_null() || available < needed {
             return SUI_FFI_BUFFER_TOO_SMALL;
         }
+        // SAFETY: `summary_out` is non-null and valid for `available >=
+        // needed` bytes; `scratch` is a local stack buffer (no overlap).
         unsafe {
-            std::ptr::copy_nonoverlapping(scratch.as_ptr(), summary_out as *mut u8, needed);
-            if !digest_out.is_null() {
-                std::ptr::copy_nonoverlapping(digest.as_ptr(), digest_out, 32);
-            }
+            std::ptr::copy_nonoverlapping(scratch.as_ptr(), summary_out.cast::<u8>(), needed)
+        };
+        if !digest_out.is_null() {
+            // SAFETY: non-null and valid for 32 bytes (contract).
+            unsafe { std::ptr::copy_nonoverlapping(digest.as_ptr(), digest_out, 32) };
         }
         SUI_FFI_OK
     })
@@ -796,12 +937,15 @@ fn hex_body(address: &str) -> Option<String> {
 pub fn detect_address_poisoning(candidate: &str, known: &str) -> bool {
     let Some(a) = hex_body(candidate) else { return false };
     let Some(b) = hex_body(known) else { return false };
-    if a.len() != b.len() || a == b || a.len() < 8 {
+    const AFFIX: usize = 4;
+    if a.len() != b.len() || a == b || a.len() <= 2 * AFFIX {
         return false;
     }
-    a[..4] == b[..4] && a[a.len() - 4..] == b[b.len() - 4..]
+    let tail = a.len().saturating_sub(AFFIX);
+    a.get(..AFFIX) == b.get(..AFFIX) && a.get(tail..) == b.get(tail..)
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the flat C ABI
 pub fn evaluate_wallet_firewall(
     amount_base_units: u64,
     per_tx_cap_base_units: u64,
@@ -821,7 +965,7 @@ pub fn evaluate_wallet_firewall(
     }
     if let Some(candidate) = candidate_recipient.map(str::trim).filter(|s| !s.is_empty()) {
         for known in known_trusted_recipients
-            .split(|c: char| c == '\n' || c == ',' || c == ';')
+            .split(['\n', ',', ';'])
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
@@ -860,20 +1004,25 @@ pub fn evaluate_wallet_firewall(
     (decision, reasons)
 }
 
-/// Evaluate local-first spend guardrails. Never allocates. `known_trusted`
-/// is a comma/newline-separated address list (may be NULL). `target` may
-/// be NULL (skipped). Writes the decision (`SUI_FFI_FW_*`) and reason
-/// bitmask into caller-owned outs.
+/// Evaluate local-first spend guardrails. Never allocates on the C side.
+/// `known_trusted_recipients` is a comma/semicolon/newline-separated address
+/// list (may be NULL). `candidate_recipient` and `target` may be NULL
+/// (skipped). Writes the decision (`SUI_FFI_FW_*`) and reason bitmask.
+///
+/// # Safety
+/// String arguments must be null or valid NUL-terminated strings.
+/// `decision_out` / `reasons_out` must be null or valid for one write.
 #[no_mangle]
-pub extern "C" fn sui_evaluate_wallet_firewall(
+#[allow(clippy::too_many_arguments)] // flat C ABI
+pub unsafe extern "C" fn sui_evaluate_wallet_firewall(
     amount_base_units: u64,
     per_tx_cap_base_units: u64,
     daily_cap_base_units: u64,
     daily_spent_base_units: u64,
     flags: u32,
-    candidate_recipient: *const i8,
-    known_trusted_recipients: *const i8,
-    target: *const i8,
+    candidate_recipient: *const c_char,
+    known_trusted_recipients: *const c_char,
+    target: *const c_char,
     decision_out: *mut i32,
     reasons_out: *mut u32,
 ) -> i32 {
@@ -903,14 +1052,14 @@ pub extern "C" fn sui_evaluate_wallet_firewall(
             known,
             target,
         );
+        // SAFETY: both outs are non-null and writable (contract).
         unsafe {
-            *decision_out = decision;
-            *reasons_out = reasons;
+            decision_out.write_unaligned(decision);
+            reasons_out.write_unaligned(reasons);
         }
         SUI_FFI_OK
     })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1351,4 +1500,268 @@ mod tests {
         assert_ne!(r & SUI_FFI_FW_REASON_PER_TX_CAP, 0);
     }
 
+
+    // ---- FFI boundary hardening -------------------------------------------
+
+    use std::ffi::CString;
+
+    fn canonical_bcs() -> Vec<u8> {
+        build_gasless_usdc_send_intent("0x1", "0x2", 10_000).unwrap().0
+    }
+
+    #[test]
+    fn bcs_uleb128_must_be_canonical_and_bounded() {
+        let bcs = canonical_bcs();
+        assert_eq!(bcs[0], SEND_FUNDS_TARGET.len() as u8);
+        verify_gasless_usdc_transfer_bounds(&bcs).unwrap();
+
+        // Same length (24) re-encoded non-minimally as 0x98 0x00: two byte
+        // strings for one intent would yield two digests -> reject.
+        let mut non_minimal = vec![0x80 | bcs[0], 0x00];
+        non_minimal.extend_from_slice(&bcs[1..]);
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&non_minimal),
+            Err(SUI_FFI_INVALID_ARGUMENT)
+        );
+        // Unterminated / overlong ULEB128 (6 continuation bytes).
+        let overlong = [0xffu8, 0xff, 0xff, 0xff, 0xff, 0x7f];
+        let mut c = 0usize;
+        assert!(read_uleb128(&overlong, &mut c).is_err());
+        let mut c = 0usize;
+        assert!(read_uleb128(&[0x80u8, 0x80], &mut c).is_err());
+        // Above u32::MAX and above the per-string cap.
+        let mut c = 0usize;
+        assert!(read_uleb128(&[0x80u8, 0x80, 0x80, 0x80, 0x10], &mut c).is_err());
+        let mut c = 0usize;
+        assert!(read_uleb128(&[0x81u8, 0x08], &mut c).is_err()); // 1025
+        let mut c = 0usize;
+        assert_eq!(read_uleb128(&[0x80u8, 0x08], &mut c), Ok(1024));
+        assert_eq!(c, 2);
+        let mut c = 0usize;
+        assert_eq!(read_uleb128(&[0x00u8], &mut c), Ok(0));
+        // Length that points past the end of the buffer.
+        let mut c = 0usize;
+        assert!(read_bcs_string(&[0x05u8, b'a', b'b'], &mut c).is_err());
+        // Invalid UTF-8 in a BCS string.
+        let mut c = 0usize;
+        assert!(read_bcs_string(&[0x02u8, 0xc3, 0x28], &mut c).is_err());
+    }
+
+    #[test]
+    fn bounds_reject_zero_addresses_and_trailing_bytes() {
+        let bcs = canonical_bcs();
+        let addr_start = bcs.len() - 72;
+        let mut zero_sender = bcs.clone();
+        zero_sender[addr_start..addr_start + 32].fill(0);
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&zero_sender),
+            Err(SUI_FFI_ZERO_ADDRESS)
+        );
+        let mut zero_recipient = bcs.clone();
+        zero_recipient[addr_start + 32..addr_start + 64].fill(0);
+        assert_eq!(
+            verify_gasless_usdc_transfer_bounds(&zero_recipient),
+            Err(SUI_FFI_ZERO_ADDRESS)
+        );
+        let mut trailing = bcs.clone();
+        trailing.push(0);
+        assert!(verify_gasless_usdc_transfer_bounds(&trailing).is_err());
+        assert!(verify_gasless_usdc_transfer_bounds(&bcs[..bcs.len() - 1]).is_err());
+        for cut in 0..bcs.len() {
+            assert!(verify_gasless_usdc_transfer_bounds(&bcs[..cut]).is_err());
+        }
+    }
+
+    #[test]
+    fn decimal_and_usdc_formatting_cover_u64_extremes() {
+        let (d, n) = u64_decimal(0);
+        assert_eq!(&d[..n], b"0");
+        let (d, n) = u64_decimal(u64::MAX);
+        assert_eq!(&d[..n], b"18446744073709551615");
+        assert_eq!(
+            format_usdc_amount_string(u64::MAX),
+            "18446744073709.551615 USDC"
+        );
+        assert_eq!(format_usdc_amount_string(1), "0.000001 USDC");
+        assert_eq!(format_usdc_amount_string(10_000), "0.01 USDC");
+        // Every buffer shorter than the output is rejected, never overrun.
+        let full = format_usdc_amount_string(u64::MAX);
+        for len in 0..full.len() {
+            let mut buf = vec![0u8; len];
+            assert_eq!(
+                format_usdc_amount(u64::MAX, &mut buf),
+                Err(SUI_FFI_BUFFER_TOO_SMALL)
+            );
+        }
+    }
+
+    #[test]
+    fn ffi_guard_maps_panics_to_internal() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let code = ffi_guard(|| panic!("boom"));
+        std::panic::set_hook(prev);
+        assert_eq!(code, SUI_FFI_INTERNAL);
+    }
+
+    #[test]
+    fn ffi_rejects_null_and_oversized_pointer_pairs_without_ub() {
+        let pk = hex::decode(NAUTILUS_WEATHER_PK_HEX).unwrap();
+        let sig = hex::decode(NAUTILUS_WEATHER_SIG_HEX).unwrap();
+        // SAFETY: every call below passes pointers that are null or point to live
+        // buffers of at least the stated length.
+        unsafe {
+            // Null payload with len 0 is a valid empty slice (previously UB
+            // via slice::from_raw_parts(null, 0)); the signature then fails.
+            assert_eq!(
+                sui_verify_nautilus_envelope(
+                    NAUTILUS_WEATHER_INTENT,
+                    NAUTILUS_WEATHER_TIMESTAMP_MS,
+                    std::ptr::null(),
+                    0,
+                    pk.as_ptr(),
+                    pk.len(),
+                    sig.as_ptr(),
+                    sig.len(),
+                ),
+                SUI_FFI_INVALID_SIGNATURE
+            );
+            // Null with a non-zero length.
+            assert_eq!(
+                sui_verify_nautilus_envelope(
+                    0,
+                    0,
+                    std::ptr::null(),
+                    4,
+                    pk.as_ptr(),
+                    pk.len(),
+                    sig.as_ptr(),
+                    sig.len(),
+                ),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+            // Length above isize::MAX is rejected before forming a slice.
+            assert_eq!(
+                sui_verify_gasless_usdc_transfer_bounds(pk.as_ptr(), usize::MAX),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                sui_verify_gasless_usdc_transfer_bounds(std::ptr::null(), 0),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+            // Unaligned u64 out-parameter.
+            let signing = hex::decode(NAUTILUS_WEATHER_SIGNING_HEX).unwrap();
+            let mut scope = 0u8;
+            let mut raw = [0u8; 16];
+            let unaligned = raw.as_mut_ptr().add(1).cast::<u64>();
+            assert_eq!(
+                sui_decode_nautilus_intent_scope(
+                    signing.as_ptr(),
+                    signing.len(),
+                    &mut scope,
+                    unaligned
+                ),
+                SUI_FFI_OK
+            );
+            assert_eq!(scope, NAUTILUS_WEATHER_INTENT);
+            assert_eq!(
+                u64::from_le_bytes(raw[1..9].try_into().unwrap()),
+                NAUTILUS_WEATHER_TIMESTAMP_MS
+            );
+
+            // Normalize: null input, short buffer, success with NUL.
+            let input = CString::new("0x2").unwrap();
+            let mut out = [0x7f as c_char; 67];
+            assert_eq!(
+                sui_normalize_address(std::ptr::null(), out.as_mut_ptr(), out.len()),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                sui_normalize_address(input.as_ptr(), out.as_mut_ptr(), 66),
+                SUI_FFI_BUFFER_TOO_SMALL
+            );
+            assert_eq!(
+                sui_normalize_address(input.as_ptr(), out.as_mut_ptr(), out.len()),
+                SUI_FFI_OK
+            );
+            assert_eq!(out[66], 0);
+
+            // Build: size query with a null buffer, then exact fit.
+            let sender = CString::new("0x1").unwrap();
+            let recipient = CString::new("0x2").unwrap();
+            let mut len = 0usize;
+            assert_eq!(
+                sui_build_gasless_usdc_send_intent(
+                    sender.as_ptr(),
+                    recipient.as_ptr(),
+                    10_000,
+                    std::ptr::null_mut(),
+                    &mut len,
+                    std::ptr::null_mut()
+                ),
+                SUI_FFI_BUFFER_TOO_SMALL
+            );
+            assert_eq!(len, canonical_bcs().len());
+            let mut buf = vec![0u8; len];
+            let mut digest = [0u8; 32];
+            assert_eq!(
+                sui_build_gasless_usdc_send_intent(
+                    sender.as_ptr(),
+                    recipient.as_ptr(),
+                    10_000,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                    digest.as_mut_ptr()
+                ),
+                SUI_FFI_OK
+            );
+            assert_eq!(buf, canonical_bcs());
+            assert_eq!(
+                sui_build_gasless_usdc_send_intent(
+                    sender.as_ptr(),
+                    recipient.as_ptr(),
+                    10_000,
+                    buf.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                    digest.as_mut_ptr()
+                ),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+
+            // Non-UTF-8 C string is rejected, not lossily decoded.
+            let bad = [0xffu8 as c_char, 0];
+            assert_eq!(
+                sui_normalize_address(bad.as_ptr(), out.as_mut_ptr(), out.len()),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+
+            // Firewall: null outs rejected.
+            assert_eq!(
+                sui_evaluate_wallet_firewall(
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
+                ),
+                SUI_FFI_INVALID_ARGUMENT
+            );
+        }
+    }
+
+    #[test]
+    fn poisoning_handles_non_ascii_without_panicking() {
+        assert!(!detect_address_poisoning("0x1234€€€€5678", "0x12340000005678"));
+        assert!(!detect_address_poisoning("", ""));
+        assert!(!detect_address_poisoning("0x12345678", "0x12345678"));
+        assert!(detect_address_poisoning(
+            "0x1234aaaaaaaa5678",
+            "0X1234BBBBBBBB5678"
+        ));
+    }
 }

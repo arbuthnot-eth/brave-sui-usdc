@@ -1,9 +1,24 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
-// C ABI for the sui_core_ffi Rust static library.
-// Modeled on brave-core's components/brave_wallet/rust/ FFI surface.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#ifndef BRAVE_WALLET_SUI_CORE_FFI_H_
-#define BRAVE_WALLET_SUI_CORE_FFI_H_
+// C ABI for the sui_core_ffi Rust static library. Intended brave-core home:
+// components/brave_wallet/browser/sui/rust/ (mirroring browser/zcash/rust/),
+// where it would be exposed through a #[cxx::bridge] like
+// components/brave_wallet/common/lib.rs instead of this hand-written header.
+//
+// Contract for every function:
+//   - Returns a SUI_FFI_* status; never unwinds across the boundary.
+//   - `const char*` inputs must be NUL-terminated UTF-8 or NULL (NULL is
+//     SUI_FFI_INVALID_ARGUMENT unless documented as optional).
+//   - (pointer, length) inputs may be (NULL, 0); (NULL, n > 0) and
+//     n > PTRDIFF_MAX are rejected with SUI_FFI_INVALID_ARGUMENT.
+//   - Outputs are written only into caller-owned buffers; nothing returned
+//     needs to be freed. Out-parameters need no particular alignment.
+
+#ifndef BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_SUI_RUST_SUI_CORE_FFI_H_
+#define BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_SUI_RUST_SUI_CORE_FFI_H_
 
 #include <stddef.h>
 #include <stdint.h>

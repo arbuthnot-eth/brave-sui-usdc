@@ -1,11 +1,22 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
-// A standalone, brave-core-idiomatic ENSIP-9 / ENSIP-19 helper.
-// Modeled on components/brave_wallet/browser/ conventions.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#ifndef BRAVE_WALLET_ENS_MULTICHAIN_H_
-#define BRAVE_WALLET_ENS_MULTICHAIN_H_
+// Standalone ENSIP-9 / ENSIP-11 / ENSIP-19 / ERC-3668 helpers written to drop
+// into brave-core as components/brave_wallet/browser/ens_multichain.{h,cc}
+// next to ens_resolver_task.{h,cc} and ens_address_utils.{h,cc}
+// (brave/brave-core#41748). Pure functions: no network I/O, no //base, no
+// globals, so the same code builds standalone (CMake, -Werror, ASan/UBSan)
+// and under GN. In brave-core, swap the local Keccak for
+// //brave/components/brave_wallet/common/hash_utils.h and the URL checks for
+// GURL (see docs/brave-wallet-core-architecture.md).
+
+#ifndef BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_ENS_MULTICHAIN_H_
+#define BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_ENS_MULTICHAIN_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -28,6 +39,9 @@ namespace ens {
 // ENSIP-11 EVM L2 coin types (`0x80000000 | chain_id`). Ethereum mainnet
 // stays 60 — it is not `0x80000001`.
 inline constexpr uint32_t kEnsip11CoinTypeFlag = 0x80000000u;
+// ENSIP-11 only defines `0x80000000 | chain_id` for chain ids below 2^31.
+// Mirrors the bound in GetEnsCoinType (brave/brave-core#41748).
+inline constexpr uint64_t kMaxEnsip11ChainId = 0x7fffffffu;
 
 enum class CoinType : uint32_t {
   kBitcoin = 0,
@@ -38,17 +52,33 @@ enum class CoinType : uint32_t {
   kPolygon = kEnsip11CoinTypeFlag | 137u,
   kArbitrum = kEnsip11CoinTypeFlag | 42161u,
   kBase = kEnsip11CoinTypeFlag | 8453u,
+  // ENSIP-19 "default" EVM coin type (chain id 0). Reverse records under
+  // `<addr>.default.reverse` apply to every EVM chain without its own record.
+  kDefaultEvm = kEnsip11CoinTypeFlag,
 };
 
 // ENSIP-11: Base 8453, Arbitrum 42161, Optimism 10, Polygon 137, and any
 // other EVM chain id map to `0x80000000 | chain_id`. Chain id 1 stays 60.
-CoinType EvmChainIdToCoinType(uint32_t chain_id);
+// Returns nullopt for chain id 0 (use CoinType::kDefaultEvm explicitly) and
+// for chain ids above kMaxEnsip11ChainId, which would otherwise alias another
+// coin type once OR-ed with the flag.
+std::optional<CoinType> EvmChainIdToCoinType(uint64_t chain_id);
+// Inverse of EvmChainIdToCoinType. Returns nullopt for non-EVM coin types and
+// for kDefaultEvm (which names no single chain).
 std::optional<uint32_t> CoinTypeToEvmChainId(CoinType coin_type);
 bool IsEvmCoinType(CoinType coin_type);
 
 struct OffchainLookup {
-  std::string sender;              // 0x-prefixed 20-byte address
-  std::vector<std::string> urls;   // HTTPS only
+  OffchainLookup();
+  OffchainLookup(const OffchainLookup&);
+  OffchainLookup(OffchainLookup&&) noexcept;
+  OffchainLookup& operator=(const OffchainLookup&);
+  OffchainLookup& operator=(OffchainLookup&&) noexcept;
+  ~OffchainLookup();
+
+  std::string sender;              // 0x-prefixed lowercase 20-byte address
+  std::vector<std::string> urls;   // only URLs that passed
+                                   // IsSafeCcipReadGatewayUrl, in order
   std::vector<uint8_t> call_data;
   std::string callback_function;   // 0x-prefixed 4-byte selector
   std::vector<uint8_t> extra_data;
@@ -104,13 +134,57 @@ std::optional<std::vector<uint8_t>> EncodeSetTextCalldata(
     std::string_view value);
 std::optional<std::string> DecodeAbiString(std::span<const uint8_t> data);
 
-// ERC-3668 OffchainLookup (`0x556f1830`). Rejects non-HTTPS URLs and
-// malformed ABI offsets.
+// ERC-3668 gateway URL policy (SSRF hardening). Accepts only
+// `https://<public DNS name>[:port]/...` and rejects:
+//   - any scheme other than https (http, file, data, javascript, ...)
+//   - userinfo (`user:pass@host`) and backslashes (WHATWG treats `\` as `/`)
+//   - localhost, *.localhost, *.local, *.internal, *.lan, *.localdomain,
+//     *.home.arpa, metadata.google.internal
+//   - IPv4 in any WHATWG form (dotted, single integer, hex `0x7f.1`, octal)
+//     and every IPv6 literal (`[::1]`, `[::ffff:127.0.0.1]`)
+//   - single-label hosts, non-LDH host characters (percent-encoding,
+//     Unicode), labels over 63 bytes, invalid or zero ports
+// In brave-core this check is applied on top of GURL::SchemeIsCryptographic()
+// in EnsResolverTask::FetchOffchainData().
+bool IsSafeCcipReadGatewayUrl(std::string_view url);
+
+// ERC-3668 OffchainLookup (`0x556f1830`). Rejects malformed ABI offsets and
+// truncated payloads. Unsafe gateway URLs are dropped (not fatal) so the
+// client can fail over to the next one, per EIP-3668 client lookup step 9;
+// the whole revert is rejected only when no safe URL remains or there are
+// more than kMaxCcipReadUrls entries.
+inline constexpr size_t kMaxCcipReadUrls = 16;
 std::optional<OffchainLookup> ParseOffchainLookup(
     std::span<const uint8_t> revert_data);
 
+// One gateway request for ERC-3668 client lookup steps 5-9.
+struct CcipReadRequest {
+  std::string url;        // {sender}/{data} substituted, re-validated
+  bool use_post = false;  // true when the template has no {data}
+  std::string json_body;  // {"data":"0x..","sender":"0x.."} when use_post
+};
+
+// Upper bound on a substituted gateway URL. A GET with `{data}` hex-encodes
+// the full callData, so oversized payloads must not produce unbounded URLs.
+inline constexpr size_t kMaxCcipReadUrlLength = 8192;
+
+// Builds the request for `lookup.urls[url_index]`. Returns nullopt when:
+//   - `lookup.sender` does not equal `expected_sender` (the contract that
+//     reverted; EIP-3668 step 5, compared case-insensitively),
+//   - `url_index` is out of range,
+//   - the substituted URL is no longer a safe gateway URL or is longer than
+//     kMaxCcipReadUrlLength.
+// Callers iterate url_index = 0..urls.size()-1 to fail over between gateways
+// (the TODO in brave-core's EnsResolverTask::FetchOffchainData()).
+std::optional<CcipReadRequest> BuildCcipReadRequest(
+    const OffchainLookup& lookup,
+    std::string_view expected_sender,
+    size_t url_index);
+
 // ENSIP-19 reverse name + node:
 //   EVM 60      -> <40-hex>.addr.reverse
+//   EVM default -> <40-hex>.default.reverse     (kDefaultEvm, 0x80000000)
+//   EVM L2      -> <40-hex>.<coinTypeHex>.reverse (e.g. 80002105 for Base)
 //   Sui 784     -> <64-hex>.310.reverse
 //   Solana 501  -> <64-hex>.1f5.reverse
 std::optional<ReverseNode> BuildReverseNode(CoinType coin_type,
@@ -141,6 +215,8 @@ enum class NameRejectReason : uint8_t {
   kEmptyLabel = 7,
   kNonAscii = 8,
   kMixedScript = 9,
+  kInvisibleCharacter = 10,  // soft hyphen, CGJ, variation selectors, tags...
+  kAlternateDot = 11,        // U+3002 / U+FF0E / U+FF61 map to '.' in UTS-46
 };
 
 struct NameDisplayResult {
@@ -161,13 +237,34 @@ enum class PoisoningRisk : uint8_t {
   kHigh = 1,
 };
 
-// Classic lookalike address-poisoning: the candidate shares a 4+ hex
-// character prefix and a 4+ hex character suffix with `known_address`
-// (after an optional `0x`) while the middle bytes differ.
+// Classic lookalike address-poisoning: the candidate shares a 4+ character
+// prefix and a 4+ character suffix with `known_address` while the middle
+// differs. The chain's fixed prefix is stripped before comparing, so it
+// never counts as matching entropy:
+//   - EVM / Sui hex: `0x` stripped, compared case-insensitively (EIP-55)
+//   - Bitcoin bech32/bech32m: `bc1q` / `bc1p` / `tb1q` / `tb1p` stripped,
+//     compared case-insensitively (BIP-173 forbids mixed case)
+//   - Base58 (Solana): compared case-sensitively
+// Addresses of different kinds or lengths never match.
 PoisoningRisk DetectAddressPoisoning(std::string_view candidate,
                                      std::string_view known_address);
+
+// Returns kHigh if `candidate` poisons any address in `known_addresses`
+// (address book, recent recipients).
+PoisoningRisk DetectAddressPoisoningInList(
+    std::string_view candidate,
+    std::span<const std::string_view> known_addresses);
+
+// Shortens an address for display without letting the chain prefix eat the
+// visible entropy (brave/brave-browser#47416): the prefix is kept, then
+// `visible` body characters, `***`, and the last `visible` characters.
+//   bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq -> bc1qar0s***5mdq
+//   0x1111222233334444555566667777888899990000 -> 0x1111***0000
+// Returns the input unchanged when it is too short to shorten.
+std::string ShortenAddressForDisplay(std::string_view address,
+                                     size_t visible = 4);
 
 }  // namespace ens
 }  // namespace brave_wallet
 
-#endif  // BRAVE_WALLET_ENS_MULTICHAIN_H_
+#endif  // BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_ENS_MULTICHAIN_H_

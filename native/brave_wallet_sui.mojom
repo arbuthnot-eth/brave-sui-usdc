@@ -1,10 +1,27 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
-// Example only — land under components/brave_wallet/common/.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Example only. brave-core keeps the whole wallet API in one module,
+// `brave_wallet.mojom` (components/brave_wallet/common/brave_wallet.mojom),
+// with CoinType in common/mojom/brave_wallet_common.mojom. These
+// declarations are meant to be merged into those two files, not added as a
+// new mojom file. Concretely:
 //
-// Mojo surface for a gasless Circle USDC Sui transfer preview and the
-// ENS / SuiNS / MVR display-name guard. The browser process implements
-// these interfaces; the UI process never sees raw transaction bytes
-// without a typed preview. Neither interface ever signs.
+//   common/mojom/brave_wallet_common.mojom
+//     enum CoinType { BTC = 0, ZEC = 133, ETH = 60, FIL = 461, SOL = 501,
+//                     ADA = 1815, DOT = 354, SUI = 784 };   // SLIP-44 784
+//
+//   common/brave_wallet.mojom
+//     union TxDataUnion { ...; SuiTxData sui_tx_data; };
+//     interface SuiTxManagerProxy { ... }   // next to SolanaTxManagerProxy,
+//                                           // FilTxManagerProxy,
+//                                           // BtcTxManagerProxy
+//
+// The browser process implements these interfaces; the UI never sees raw
+// transaction bytes without a typed preview. Neither interface ever signs:
+// signing stays on the existing KeyringService path after user approval.
 
 module brave_wallet.mojom;
 
@@ -62,6 +79,8 @@ enum NameRejectReason {
   kEmptyLabel,
   kNonAscii,
   kMixedScript,
+  kInvisibleCharacter,
+  kAlternateDot,
 };
 
 struct NameDisplayResult {
@@ -74,11 +93,12 @@ enum PoisoningRisk {
   kHigh,
 };
 
-// Implemented in the browser process by SuiTxManager. The UI calls
+// Implemented in the browser process by SuiTxManager (browser/sui/), the
+// way SolanaTxManagerProxy is implemented by SolanaTxManager. The UI calls
 // InspectGaslessUsdcTx and only then may prompt the human. There is no
-// Sign() method here on purpose — signing stays on the existing
-// KeyringService / hardware / passkey path after the user approves.
-interface SuiTxManager {
+// Sign() method here on purpose -- signing stays on the existing
+// KeyringService / hardware path after the user approves.
+interface SuiTxManagerProxy {
   InspectGaslessUsdcTx(
       string sender,
       string recipient,
@@ -94,7 +114,8 @@ interface SuiTxManager {
 
 // Implemented next to EnsResolverTask. The confirmation sheet and the
 // send form call these so a homoglyph or lookalike address is never
-// rendered as trusted.
+// rendered as trusted. (Upstream this would more likely be methods on the
+// existing JsonRpcService / BraveWalletService than a new interface.)
 interface EnsDisplayGuard {
   ValidateNameForDisplay(string name) => (NameDisplayResult result);
   DetectAddressPoisoning(string candidate, string known_address) =>

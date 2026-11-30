@@ -1,8 +1,13 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
-// Idiomatic C++20 RAII wrapper over the sui_core_ffi C ABI.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#ifndef BRAVE_WALLET_SUI_CORE_H_
-#define BRAVE_WALLET_SUI_CORE_H_
+// Idiomatic C++20 wrapper over the sui_core_ffi C ABI (value types in,
+// value types out; no Rust allocation crosses the boundary).
+
+#ifndef BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_SUI_SUI_CORE_H_
+#define BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_SUI_SUI_CORE_H_
 
 #include "brave_wallet/sui_core_ffi.h"
 
@@ -23,12 +28,21 @@ inline constexpr const char kSendFundsTarget[] = SUI_FFI_SEND_FUNDS_TARGET;
 
 using Digest256 = std::array<uint8_t, 32>;
 
+// Copies `text` into a NUL-terminated string for the C ABI. Returns nullopt
+// if `text` contains an embedded NUL: otherwise "0x2\0<anything>" would be
+// silently validated as "0x2" while the caller still holds (and may
+// display) the longer string.
+inline std::optional<std::string> ToCString(std::string_view text) {
+  if (text.find('\0') != std::string_view::npos) return std::nullopt;
+  return std::string(text);
+}
+
 // Strict 32-byte Sui address normalization (`0x` + 64 lowercase hex).
 inline std::optional<std::string> NormalizeAddress(std::string_view input) {
-  std::string in(input);
+  const auto in = ToCString(input);
+  if (!in) return std::nullopt;
   std::string out(SUI_FFI_ADDRESS_BUFFER_LEN, '\0');
-  const int rc =
-      sui_normalize_address(in.c_str(), out.data(), out.size());
+  const int rc = sui_normalize_address(in->c_str(), out.data(), out.size());
   if (rc != SUI_FFI_OK) return std::nullopt;
   out.resize(SUI_FFI_ADDRESS_STRING_LEN);
   return out;
@@ -46,17 +60,18 @@ inline std::optional<GaslessUsdcSendIntent> BuildGaslessUsdcSendIntent(
     std::string_view sender,
     std::string_view recipient,
     uint64_t amount_base_units) {
-  const std::string sender_z(sender);
-  const std::string recipient_z(recipient);
+  const auto sender_z = ToCString(sender);
+  const auto recipient_z = ToCString(recipient);
+  if (!sender_z || !recipient_z) return std::nullopt;
   size_t needed = 0;
-  int rc = sui_build_gasless_usdc_send_intent(sender_z.c_str(),
-                                              recipient_z.c_str(),
+  int rc = sui_build_gasless_usdc_send_intent(sender_z->c_str(),
+                                              recipient_z->c_str(),
                                               amount_base_units, nullptr,
                                               &needed, nullptr);
-  if (rc != SUI_FFI_BUFFER_TOO_SMALL && rc != SUI_FFI_OK) return std::nullopt;
+  if (rc != SUI_FFI_BUFFER_TOO_SMALL) return std::nullopt;
   GaslessUsdcSendIntent intent;
   intent.bcs.resize(needed);
-  rc = sui_build_gasless_usdc_send_intent(sender_z.c_str(), recipient_z.c_str(),
+  rc = sui_build_gasless_usdc_send_intent(sender_z->c_str(), recipient_z->c_str(),
                                           amount_base_units, intent.bcs.data(),
                                           &needed, intent.digest.data());
   if (rc != SUI_FFI_OK) return std::nullopt;
@@ -136,18 +151,22 @@ inline GaslessUsdcTxInspection InspectGaslessUsdcTx(
     uint64_t gas_budget_mist,
     uint64_t max_gas_budget_mist,
     uint32_t flags) {
-  const std::string sender_z(sender);
-  const std::string recipient_z(recipient);
-  const std::string sponsor_z(sponsor);
-  const std::string coin_z(coin_type);
-  const std::string target_z(target);
-  const char* sponsor_c = sponsor.empty() ? nullptr : sponsor_z.c_str();
-  const char* coin_c = coin_type.empty() ? nullptr : coin_z.c_str();
-  const char* target_c = target.empty() ? nullptr : target_z.c_str();
   GaslessUsdcTxInspection out;
+  const auto sender_z = ToCString(sender);
+  const auto recipient_z = ToCString(recipient);
+  const auto sponsor_z = ToCString(sponsor);
+  const auto coin_z = ToCString(coin_type);
+  const auto target_z = ToCString(target);
+  if (!sender_z || !recipient_z || !sponsor_z || !coin_z || !target_z) {
+    out.status = SUI_FFI_INVALID_ARGUMENT;
+    return out;
+  }
+  const char* sponsor_c = sponsor.empty() ? nullptr : sponsor_z->c_str();
+  const char* coin_c = coin_type.empty() ? nullptr : coin_z->c_str();
+  const char* target_c = target.empty() ? nullptr : target_z->c_str();
   size_t needed = 0;
   int rc = sui_inspect_gasless_usdc_tx(
-      sender_z.c_str(), recipient_z.c_str(), sponsor_c, amount_base_units,
+      sender_z->c_str(), recipient_z->c_str(), sponsor_c, amount_base_units,
       coin_c, target_c, gas_budget_mist, max_gas_budget_mist, flags, nullptr,
       &needed, nullptr);
   if (rc != SUI_FFI_BUFFER_TOO_SMALL && rc != SUI_FFI_OK) {
@@ -156,7 +175,7 @@ inline GaslessUsdcTxInspection InspectGaslessUsdcTx(
   }
   std::string buf(needed, char{0});
   rc = sui_inspect_gasless_usdc_tx(
-      sender_z.c_str(), recipient_z.c_str(), sponsor_c, amount_base_units,
+      sender_z->c_str(), recipient_z->c_str(), sponsor_c, amount_base_units,
       coin_c, target_c, gas_budget_mist, max_gas_budget_mist, flags, buf.data(),
       &needed, out.digest.data());
   out.status = rc;
@@ -169,7 +188,7 @@ inline GaslessUsdcTxInspection InspectGaslessUsdcTx(
 
 struct WalletFirewallResult {
   int status = SUI_FFI_OK;
-  int decision = SUI_FFI_FW_ALLOW;
+  int decision = SUI_FFI_FW_BLOCK;  // fail closed until the FFI says otherwise
   uint32_t reasons = 0;
 };
 
@@ -182,16 +201,23 @@ inline WalletFirewallResult EvaluateWalletFirewall(
     std::string_view candidate_recipient,
     std::string_view known_trusted_recipients,
     std::string_view target) {
-  const std::string candidate(candidate_recipient);
-  const std::string known(known_trusted_recipients);
-  const std::string target_z(target);
   WalletFirewallResult out;
+  const auto candidate = ToCString(candidate_recipient);
+  const auto known = ToCString(known_trusted_recipients);
+  const auto target_z = ToCString(target);
+  if (!candidate || !known || !target_z) {
+    // Fail closed: an unparseable request is never "allow".
+    out.status = SUI_FFI_INVALID_ARGUMENT;
+    out.decision = SUI_FFI_FW_BLOCK;
+    return out;
+  }
   const int rc = sui_evaluate_wallet_firewall(
       amount_base_units, per_tx_cap_base_units, daily_cap_base_units,
       daily_spent_base_units, flags,
-      candidate.empty() ? nullptr : candidate.c_str(),
-      known.empty() ? nullptr : known.c_str(),
-      target.empty() ? nullptr : target_z.c_str(), &out.decision, &out.reasons);
+      candidate->empty() ? nullptr : candidate->c_str(),
+      known->empty() ? nullptr : known->c_str(),
+      target_z->empty() ? nullptr : target_z->c_str(), &out.decision,
+      &out.reasons);
   out.status = rc;
   return out;
 }
@@ -199,4 +225,4 @@ inline WalletFirewallResult EvaluateWalletFirewall(
 }  // namespace sui
 }  // namespace brave_wallet
 
-#endif  // BRAVE_WALLET_SUI_CORE_H_
+#endif  // BRAVE_COMPONENTS_BRAVE_WALLET_BROWSER_SUI_SUI_CORE_H_

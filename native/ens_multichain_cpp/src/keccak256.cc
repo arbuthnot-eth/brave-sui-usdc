@@ -1,4 +1,7 @@
-// Copyright 2026 The Brave Authors. All rights reserved.
+// Copyright (c) 2026 The Brave Authors. All rights reserved.
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
 // Self-contained Keccak-256 (Ethereum/Keccak padding 0x01, not SHA3 0x06).
 
 #include "brave_wallet/ens_multichain.h"

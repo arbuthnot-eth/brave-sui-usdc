@@ -52,9 +52,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install g++ for the C++ FFI integration test
-        run: sudo apt-get update && sudo apt-get install -y g++
+        with:
+          components: clippy
+      - name: Install g++ and clang++ for the C++ FFI integration test
+        run: sudo apt-get update && sudo apt-get install -y g++ clang
       - name: Rust unit tests
         run: CARGO_TARGET_DIR=.tmp-native-build/sui_core_ffi cargo test --manifest-path native/sui_core_ffi/Cargo.toml
-      - name: C++ FFI integration test linked against libsui_core_ffi.a
-        run: native/sui_core_ffi/run_ffi_test.sh
+      - name: Clippy (all targets, warnings are errors)
+        run: CARGO_TARGET_DIR=.tmp-native-build/sui_core_ffi cargo clippy --manifest-path native/sui_core_ffi/Cargo.toml --all-targets -- -D warnings
+      - name: C++ FFI integration test (g++, ASan/UBSan) linked against libsui_core_ffi.a
+        run: CXX=g++ native/sui_core_ffi/run_ffi_test.sh
+      - name: C++ FFI integration test (clang++, ASan/UBSan) linked against libsui_core_ffi.a
+        run: CXX=clang++ native/sui_core_ffi/run_ffi_test.sh
