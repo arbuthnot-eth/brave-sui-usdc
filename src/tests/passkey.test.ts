@@ -44,7 +44,7 @@ describe('passkey public-key serialization', () => {
   });
 
   it('builds WebAuthn provider options for the live Worker hostname', () => {
-    const rpId = 'sui-usdc-worker.brandon-arbuthnot.workers.dev';
+    const rpId = 'atlas.imbibed.workers.dev';
     const options = passkeyProviderOptions(rpId);
     expect(options.rp?.name).toBe('Sui USDC');
     expect(options.rp?.id).toBe(rpId);

@@ -3,7 +3,7 @@ import { buildPayLink, parsePayLinkInput, verifyPayLink } from '../shared/pay-li
 import { inspectGaslessUsdcTx } from '../shared/tx-inspect';
 
 describe('Brave Pay Links', () => {
-  const origin = 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev';
+  const origin = 'https://atlas.imbibed.workers.dev';
 
   it('builds a shareable /pay URL', () => {
     const url = buildPayLink({ to: '0x2', amount: '1.50', memo: 'Coffee', network: 'mainnet' }, origin);

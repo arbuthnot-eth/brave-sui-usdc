@@ -1,13 +1,12 @@
 /**
  * Product name for the Cloudflare Edge Plane.
  *
- * The live Worker script and hostname stay `sui-usdc-worker` so existing
- * URLs, KV, Durable Object, and AI bindings are not disrupted.
+ * Live Worker: script `atlas` at https://atlas.imbibed.workers.dev
  */
 export const ATLAS_NAME = 'Atlas';
 export const ATLAS_SERVICE = 'atlas';
 export const ATLAS_LEGACY_SERVICE = 'sui-usdc-worker';
-export const ATLAS_LIVE_URL = 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev';
+export const ATLAS_LIVE_URL = 'https://atlas.imbibed.workers.dev';
 export const ATLAS_TAGLINE = 'Atlas — Cloudflare Edge Plane for zero-fee iUSD / Sui USDC';
 
 /** Calendar-date version of the public Atlas JSON contract. */

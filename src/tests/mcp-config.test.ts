@@ -9,13 +9,13 @@ import {
 
 describe('MCP client config snippets', () => {
   const input = {
-    workerUrl: 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev',
+    workerUrl: 'https://atlas.imbibed.workers.dev',
     agentCapId: '0xcap-demo',
   };
 
   it('builds a Cursor mcp.json snippet with the AgentCap bearer token', () => {
     const cfg = cursorMcpConfig(input);
-    expect(cfg.mcpServers['brave-sui-usdc']?.url).toBe('https://sui-usdc-worker.brandon-arbuthnot.workers.dev/api/mcp');
+    expect(cfg.mcpServers['brave-sui-usdc']?.url).toBe('https://atlas.imbibed.workers.dev/api/mcp');
     expect(cfg.mcpServers['brave-sui-usdc']?.headers?.Authorization).toBe('Bearer 0xcap-demo');
   });
 

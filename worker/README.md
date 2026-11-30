@@ -1,4 +1,4 @@
-# Atlas — Cloudflare Edge Plane (script: sui-usdc-worker)
+# Atlas — Cloudflare Edge Plane (script: atlas)
 
 Serves two things the Brave MV3 extension cannot do on a `chrome-extension://` origin:
 
@@ -54,7 +54,7 @@ If the hostname is issued but the page returns Cloudflare **530**, the connector
 
 ### Deploy
 
-Live Atlas (hostname unchanged): <https://sui-usdc-worker.brandon-arbuthnot.workers.dev>
+Live Atlas (hostname unchanged): <https://atlas.imbibed.workers.dev>
 
 The extension defaults to that URL. Override with `VITE_WAAP_BRIDGE_URL=http://localhost:8787` or the popup field for local wrangler. Optional sponsor key:
 

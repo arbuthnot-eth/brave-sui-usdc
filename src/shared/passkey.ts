@@ -56,7 +56,7 @@ export function parseCredentialId(b64: string | undefined): Uint8Array | undefin
 
 /**
  * BrowserPasskeyProvider options. rpId must be location.hostname on the HTTPS
- * bridge (e.g. sui-usdc-worker.brandon-arbuthnot.workers.dev).
+ * bridge (e.g. atlas.imbibed.workers.dev).
  */
 export function passkeyProviderOptions(rpId: string): BrowserPasswordProviderOptions {
   const host = rpId.trim();

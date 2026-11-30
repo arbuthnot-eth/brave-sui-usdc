@@ -73,7 +73,7 @@ describe('creator discovery on the Atlas /demo/creator page', () => {
       <meta name="brave-usdc-amounts" content="0.10,0.50,1.00" />
       <meta name="x402-payment-required" content='{"accepts":[{"payTo":"vitalik.eth","maxAmountRequired":"0.10"}]}' />
     </head></html>`;
-    const discovered = creatorDiscoveryFromSnapshot({ html, url: 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev/demo/creator', title: 'Creator demo' });
+    const discovered = creatorDiscoveryFromSnapshot({ html, url: 'https://atlas.imbibed.workers.dev/demo/creator', title: 'Creator demo' });
     expect(discovered?.recipientInput).toBe('vitalik.eth');
     expect(discovered?.amounts).toEqual(['0.10', '0.50', '1.00']);
     expect(discovered?.source).toBe('both');
@@ -82,7 +82,7 @@ describe('creator discovery on the Atlas /demo/creator page', () => {
   it('prefers a real http(s) tab over an extension popup window', () => {
     const tab = pickActiveHttpTab([
       { id: 9, url: 'chrome-extension://abc/popup.html' },
-      { id: 3, url: 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev/demo/creator' },
+      { id: 3, url: 'https://atlas.imbibed.workers.dev/demo/creator' },
     ]);
     expect(tab?.id).toBe(3);
   });

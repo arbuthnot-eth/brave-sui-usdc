@@ -14,7 +14,7 @@ Humans keep the keys. Scoped strawman agents act inside a budget you already sig
 
 See also [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
 
-Live Atlas (script `sui-usdc-worker`, unchanged hostname): [`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`](https://sui-usdc-worker.brandon-arbuthnot.workers.dev)
+Live Atlas: [`https://atlas.imbibed.workers.dev`](https://atlas.imbibed.workers.dev) (Cloudflare script `atlas` on the `imbibed` account)
 
 ## Web3 — Human-Controlled Core
 
@@ -103,7 +103,7 @@ The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `s
 
 ## Atlas — Cloudflare Reference Architecture
 
-**Atlas** is the branded Cloudflare Edge Plane in front of this wallet. The live script and hostname stay `sui-usdc-worker` (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`) so KV, the SQLite Durable Object class, migrations, and the `AI` binding are not disrupted. Health and edge-status identify the product as `name: "Atlas"`, `service: "atlas"`, `legacyService: "sui-usdc-worker"`.
+**Atlas** is the branded Cloudflare Edge Plane in front of this wallet. The live script is `atlas` at `https://atlas.imbibed.workers.dev`. Health and edge-status identify the product as `name: "Atlas"`, `service: "atlas"`, with `legacyService: "sui-usdc-worker"` for older clients.
 
 This is a reusable, customer-ready reference implementation of the Cloudflare Developer Platform — the same shape a Forward Deployed Engineer would leave with a design partner.
 
@@ -118,9 +118,9 @@ Brave Wallet / passki / WaaP     Atlas (Cloudflare Edge Plane)        Chains & i
 
 | Pillar | What ships | Why it is here |
 | --- | --- | --- |
-| **Workers** | `worker/` on the existing `sui-usdc-worker` script, `nodejs_compat`, smart placement, `observability.enabled` | One isolate serves the auth bridge, pay links, x402, MCP, and inference quotes. |
-| **KV** | `AGENT_STORE` `c659a2c0949f4eef9388a5a390de68f9` | Agent keys, rental receipts, and flag-safe fallbacks when a unit test has no DO. |
-| **SQLite Durable Objects + Alarms** | `StrawmanAgentDO` `0e4878d67d604628b3d57250f56a71ac` (`new_sqlite_classes`, tag `v1-strawman-agent-do`) | Strongly consistent `leases`, `x402_receipts` (replay-safe), `tank_ledger`, `firewall_audit`, `feature_flags`. `alarm()` expires leases and reschedules the next active expiry. |
+| **Workers** | `worker/` script `atlas` at `https://atlas.imbibed.workers.dev`, `nodejs_compat`, smart placement, `observability.enabled` | One isolate serves the auth bridge, pay links, x402, MCP, and inference quotes. |
+| **KV** | `AGENT_STORE` `883b53cca0be456bbf8fe1c320d1a123` (`atlas-agent-store`) | Agent keys, rental receipts, and flag-safe fallbacks when a unit test has no DO. |
+| **SQLite Durable Objects + Alarms** | `StrawmanAgentDO` on script `atlas` (`new_sqlite_classes`, tag `v1-strawman-agent-do`) | Strongly consistent `leases`, `x402_receipts` (replay-safe), `tank_ledger`, `firewall_audit`, `feature_flags`. `alarm()` expires leases and reschedules the next active expiry. |
 | **Workers AI Gemma** | `[ai] binding = "AI"` and `engine: "cloudflare-workers-ai"` | Official current models, default `@cf/google/gemma-4-26b-a4b-it`, plus `@cf/aisingapore/gemma-sea-lion-v4-27b-it`. Deprecated LoRA/Gemma 3 IDs are catalogued, not routed. |
 | **Versioned JSON APIs** | `X-API-Version: 2026-11-30`, `X-Request-Id`, `X-Edge-Colo`, `X-Durable-Object-SQLite` | Legacy `/api/...` stays; `/api/v1/flags`, `/api/v1/slo`, `/api/v1/health`, `/api/v1/models` are aliases or the current contract. |
 | **Feature flags + rollback** | `GET /api/v1/flags` (and `/api/flags`) + DO `feature_flags` + `ATLAS_DISABLED_FLAGS` | Each flag (`creator_micro_tips`, `brave_pay_links`, `wallet_firewall`, `workers_ai_gemma`, `google_strawman_rentals`, `founder_treasury_onboarding`) has a kill switch, rollback criteria, and a rollback action. |
@@ -193,7 +193,7 @@ There is **no WaaP app ID**. Passki also uses none. This repo calls official `in
 | --- | --- | --- |
 | `VITE_SUI_NETWORK` | `mainnet` | `mainnet` or `testnet` |
 | `VITE_WAAP_STAGING` | `false` | `true` to point WaaP at staging |
-| `VITE_WAAP_BRIDGE_URL` | `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` | HTTPS Worker origin for sign-in. Override with `http://localhost:8787` for local wrangler, or a trycloudflare.com URL. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
+| `VITE_WAAP_BRIDGE_URL` | `https://atlas.imbibed.workers.dev` | HTTPS Worker origin for sign-in. Override with `http://localhost:8787` for local wrangler, or a trycloudflare.com URL. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
 | `VITE_SPONSOR_URL` | `${VITE_WAAP_BRIDGE_URL}/api/sponsor` | Worker gas station: `POST { transactionBlockB64, sender, network, mode? }` → `{ signature, digest? }` |
 | `VITE_CIRCLE_DENYLIST_URL` | _(empty)_ | Optional JSON deny list (array or `{ "addresses": [...] }`) |
 | `VITE_SUI_GRPC_URL` | official fullnode | Override the primary gRPC-Web URL |
@@ -203,7 +203,7 @@ Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ik
 
 ## Sign-in
 
-The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worker bridge at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` (`/auth-bridge` or `/waap-bridge`) and uses Sui native WebAuthn secp256r1 passkeys. **Connect Brave Wallet** uses Wallet Standard on that same HTTPS page. **Continue with WaaP** remains as a third option (started only after a click).
+The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worker bridge at `https://atlas.imbibed.workers.dev` (`/auth-bridge` or `/waap-bridge`) and uses Sui native WebAuthn secp256r1 passkeys. **Connect Brave Wallet** uses Wallet Standard on that same HTTPS page. **Continue with WaaP** remains as a third option (started only after a click).
 
 ## Load unpacked in Brave
 
@@ -213,7 +213,7 @@ The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worke
 4. Click **Load unpacked** and select the `dist/` folder (not the repo root).
 5. Start the Worker and (for real WaaP) a cloudflared HTTPS tunnel — see [`worker/README.md`](worker/README.md):
    `npm run worker:dev` and `cloudflared tunnel --url http://localhost:8787`.
-6. Pin **Sui USDC**. The popup defaults to the deployed Worker at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. Paste `http://localhost:8787` or a `*.trycloudflare.com` URL to override, then choose a sign-in method. Keep the HTTPS tab open to approve sends.
+6. Pin **Sui USDC**. The popup defaults to the deployed Worker at `https://atlas.imbibed.workers.dev`. Paste `http://localhost:8787` or a `*.trycloudflare.com` URL to override, then choose a sign-in method. Keep the HTTPS tab open to approve sends.
 
 ## Security notes
 

@@ -1,7 +1,7 @@
 /**
  * Atlas — Cloudflare Edge Plane for the Sui USDC / iUSD Brave extension.
- * The Cloudflare script name stays `sui-usdc-worker` so the live hostname,
- * AGENT_STORE KV, StrawmanAgentDO SQLite class, and AI binding stay intact.
+ * Live script name is `atlas` at https://atlas.imbibed.workers.dev
+ * (AGENT_STORE KV + StrawmanAgentDO SQLite + optional AI binding).
  * Matches passki style (JSONC + TypeScript + observability).
  *
  * Local:  npm run worker:dev
@@ -13,7 +13,7 @@
  *   npx wrangler secret put AGENT_STORE_KEY --config worker/wrangler.jsonc   # optional AES-GCM at rest
  */
 {
-  "name": "sui-usdc-worker",
+  "name": "atlas",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
@@ -34,7 +34,7 @@
   "kv_namespaces": [
     {
       "binding": "AGENT_STORE",
-      "id": "c659a2c0949f4eef9388a5a390de68f9"
+      "id": "883b53cca0be456bbf8fe1c320d1a123"
     }
   ],
   "durable_objects": {

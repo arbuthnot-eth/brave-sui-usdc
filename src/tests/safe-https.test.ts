@@ -3,8 +3,8 @@ import { assertSafeHttpsUrl, assertSafeRedirect, isPrivateOrLocalHost, UnsafeUrl
 
 describe('SSRF-safe HTTPS checks', () => {
   it('allows public HTTPS URLs', () => {
-    const url = assertSafeHttpsUrl('https://sui-usdc-worker.brandon-arbuthnot.workers.dev/demo/creator');
-    expect(url.hostname).toBe('sui-usdc-worker.brandon-arbuthnot.workers.dev');
+    const url = assertSafeHttpsUrl('https://atlas.imbibed.workers.dev/demo/creator');
+    expect(url.hostname).toBe('atlas.imbibed.workers.dev');
   });
 
   it('rejects http, localhost, loopback, and private hosts', () => {

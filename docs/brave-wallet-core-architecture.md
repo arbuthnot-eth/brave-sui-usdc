@@ -23,7 +23,7 @@ This repository is one product with three review surfaces:
 - **Stripe Atlas / Full-Stack Edge** — versioned REST JSON (`X-API-Version: 2026-11-30`, `X-Request-Id`), feature flags with explicit rollback criteria and kill switches (`GET /api/v1/flags`), Prometheus `/metrics` plus published SLOs/SLIs (`GET /api/v1/slo`, availability 0.999, p95 250 ms), and zero-fee founder/ambassador USDC treasury flows.
 - **Cloudflare Senior Forward Deployed Engineer** — the Atlas reference architecture in the README and in §0a is a reusable Developer Platform implementation: Workers, KV, SQLite Durable Objects + Alarms, Workers AI Google Gemma, security, and observability, including real edge friction (same-origin self-fetch, WAF vs. application-layer Unicode guards, 4 MB script limits, one-shot DO migrations).
 
-The live hostname remains `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. The product name is **Atlas** (`service: "atlas"`, `legacyService: "sui-usdc-worker"`).
+The live hostname remains `https://atlas.imbibed.workers.dev`. The product name is **Atlas** (`service: "atlas"`, `legacyService: "sui-usdc-worker"`).
 
 ## 0a. Atlas Cloudflare Reference Architecture
 
@@ -35,9 +35,9 @@ Brave Wallet (Web3 core)  <-->  Atlas Edge Plane (Cloudflare)  <-->  Sui / ENS /
 
 | Binding | ID / name | Role |
 | --- | --- | --- |
-| Worker script | `sui-usdc-worker` (do not rename) | HTTPS edge, `/api` and `/api/v1` contracts |
-| KV | `AGENT_STORE` `c659a2c0949f4eef9388a5a390de68f9` | Fallback + durable documents |
-| SQLite DO | `StrawmanAgentDO` `0e4878d67d604628b3d57250f56a71ac` | `leases`, `x402_receipts`, `tank_ledger`, `firewall_audit`, `feature_flags`; `alarm()` expires leases |
+| Worker script | `atlas` at `https://atlas.imbibed.workers.dev` | HTTPS edge, `/api` and `/api/v1` contracts |
+| KV | `AGENT_STORE` `883b53cca0be456bbf8fe1c320d1a123` (`atlas-agent-store`) | Fallback + durable documents |
+| SQLite DO | `StrawmanAgentDO` on script `atlas` (`v1-strawman-agent-do`) | `leases`, `x402_receipts`, `tank_ledger`, `firewall_audit`, `feature_flags`; `alarm()` expires leases |
 | AI | binding `AI` | `@cf/google/gemma-4-26b-a4b-it` and current Gemma-family models |
 
 **Edge notes that belong in a reference architecture, not a footnote:**
@@ -197,9 +197,8 @@ Rules that must survive a `brave-core` review:
    built with ASan/UBSan; Rust does not panic across FFI; every buffer
    the C ABI writes is caller-owned.
 
-The live Atlas edge (`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`,
-script name unchanged) is the Web4 demonstration, not a prerequisite for
-merging the native libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
+The live Atlas edge (`https://atlas.imbibed.workers.dev`) is the Web4
+demonstration, not a prerequisite for merging the native libraries. `GET /api/mvr/resolve` and the `mvr_resolve_contract` MCP tool
 exist so an agent can resolve `@org/pkg` or `pkg.org.eth` to a verified
 package id — still read-only, still outside the signer.
 

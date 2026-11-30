@@ -549,7 +549,7 @@ export function App({ mode }: { mode: Mode }) {
               id="atlas-url"
               name="atlas-url"
               value={bridgeUrl}
-              placeholder="https://sui-usdc-worker.brandon-arbuthnot.workers.dev"
+              placeholder="https://atlas.imbibed.workers.dev"
               autoComplete="url"
               onChange={(e) => setBridgeUrl(e.target.value)}
             />
