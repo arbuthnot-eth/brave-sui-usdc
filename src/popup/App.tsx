@@ -9,10 +9,11 @@ import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
+import { AskAiPanel } from './AskAiPanel';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
 
 type Mode = 'popup' | 'sidepanel' | 'onboarding';
-type View = 'home' | 'send' | 'receive' | 'vault' | 'agents' | 'memory';
+type View = 'home' | 'send' | 'receive' | 'vault' | 'agents' | 'memory' | 'ask';
 
 function shortAddress(address: string): string {
   if (address.length <= 14) return address;
@@ -351,6 +352,7 @@ export function App({ mode }: { mode: Mode }) {
     if (view === 'vault') return 'Vault';
     if (view === 'agents') return 'Agents';
     if (view === 'memory') return 'Memory';
+    if (view === 'ask') return 'Ask AI';
     return 'Sui USDC';
   }, [view]);
 
@@ -447,6 +449,7 @@ export function App({ mode }: { mode: Mode }) {
           ['vault', 'Vault'],
           ['agents', 'Agents'],
           ['memory', 'Memory'],
+          ['ask', 'Ask AI'],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -739,6 +742,21 @@ export function App({ mode }: { mode: Mode }) {
           bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
           onError={setError}
           onNotice={setNotice}
+        />
+      ) : null}
+
+      {view === 'ask' ? (
+        <AskAiPanel
+          owner={session!.account!.address}
+          network={network}
+          bridgeUrl={session?.bridgeUrl ?? bridgeUrl}
+          tank={tank}
+          ika={session?.ika}
+          aliases={[
+            ...(session?.ensName || session?.account?.ensName ? [{ name: session.ensName ?? session.account?.ensName ?? '', address: session.account!.address, kind: 'ens' }] : []),
+            ...(session?.solanaAddress || session?.account?.solanaAddress ? [{ name: 'solana', address: (session.solanaAddress ?? session.account?.solanaAddress) as string, kind: 'sol' }] : []),
+          ]}
+          onError={setError}
         />
       ) : null}
 

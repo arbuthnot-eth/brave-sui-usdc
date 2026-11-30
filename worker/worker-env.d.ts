@@ -18,4 +18,9 @@ interface Env {
   ENS_UNIVERSAL_RESOLVER?: string;
   NAUTILUS_ENCLAVE_SECRET_KEY?: string;
   NAUTILUS_PCR0?: string;
+  AI?: { run: (model: string, input: unknown) => Promise<unknown> };
+  OPENROUTER_API_KEY?: string;
+  STRAWMAN_AGENTS?: DurableObjectNamespace;
+  X402_PAY_TO?: string;
 }
+

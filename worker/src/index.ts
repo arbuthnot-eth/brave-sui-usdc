@@ -20,7 +20,14 @@
  *   POST /api/tank/topup-quote
  *   POST /api/tank/link-alias
  *   GET  /api/ens/tx-params   — nonce / gas for an ENS record-update transaction
+ *   POST /api/ai/chat         — local-first tool-router; Workers AI / OpenRouter when bound
+ *   GET  /api/agents/:id/state
+ *   POST /api/agents/:id/chat     — strawman runtime (Durable Object or KV fallback)
+ *   POST /api/agents/:id/schedule
+ *   GET  /api/x402/resource   — HTTP 402 Payment Required (zero-fee Sui USDC)
+ *   POST /api/x402/verify
  */
+
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
 import { agentStoreMode, publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
@@ -39,6 +46,11 @@ import {
   tankErrorStatus,
 } from './gas-tank';
 import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
+import { aiBackendMode, handleAiChat } from './ai-chat';
+import { handleX402 } from './x402';
+import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
+
+export { StrawmanAgentDO };
 
 const PAGE_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
@@ -85,7 +97,8 @@ function corsHeaders(origin: string | null, env: Env, methods: string): Headers 
   });
   if (origin && isAllowedApiOrigin(origin, env)) {
     headers.set('access-control-allow-origin', origin);
-    headers.set('access-control-allow-headers', 'content-type');
+    headers.set('access-control-allow-headers', 'content-type, x-payment, payment-required, x-payment-response, payment-response');
+    headers.set('access-control-expose-headers', 'x-payment, payment-required, x-payment-response, payment-response');
     headers.set('access-control-allow-methods', methods);
     headers.set('vary', 'origin');
   }
@@ -115,7 +128,14 @@ export default {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/health' || url.pathname === '/api/health')) {
-      const body = JSON.stringify({ ok: true, service: 'sui-usdc-worker', agentStore: agentStoreMode(env) });
+      const body = JSON.stringify({
+        ok: true,
+        service: 'sui-usdc-worker',
+        agentStore: agentStoreMode(env),
+        ai: aiBackendMode(env),
+        durableObjects: strawmanRuntimeEnabled(env),
+        x402: true,
+      });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
     }
@@ -375,6 +395,22 @@ export default {
       } catch (error) {
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, tankErrorStatus(error), origin, env, 'POST, OPTIONS');
       }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/ai/chat') {
+      return handleAiChat(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if (url.pathname === '/api/x402/resource' || url.pathname === '/api/x402/verify') {
+      if (request.method !== 'GET' && request.method !== 'POST' && request.method !== 'HEAD') {
+        return json({ ok: false, error: 'Method not allowed' }, 405, origin, env, 'GET, POST, OPTIONS');
+      }
+      return handleX402(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
+    }
+
+    if (url.pathname.startsWith('/api/agents/')) {
+      const routed = await routeStrawmanAgent(request, env, corsHeaders(origin, env, 'GET, POST, PUT, OPTIONS'));
+      if (routed) return routed;
     }
 
     if (request.method === 'GET' && env.ASSETS) {

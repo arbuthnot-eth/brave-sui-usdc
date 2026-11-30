@@ -20,6 +20,9 @@
     "src/origin.ts",
     "src/sponsor.ts",
     "src/bridge-html.ts",
+    "src/strawman-agent-do.ts",
+    "src/ai-chat.ts",
+    "src/x402.ts",
     "worker-env.d.ts"
   ]
 }

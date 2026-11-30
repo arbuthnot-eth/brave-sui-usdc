@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getConfiguredBridgeUrl, type SuiNetwork } from '../shared/config';
+import type { PublicGasIkaTank } from '../shared/gas-tank';
+import {
+  isAllowedLocalInferenceUrl,
+  privacyModeFor,
+  runLocalAiTurn,
+  type AiBackend,
+  type AiCitation,
+  type AiToolResult,
+  type AiTurnResult,
+  type LocalAiContext,
+} from '../shared/local-ai';
+import type { IkaStatus } from '../shared/messages';
+import { loadVaultState } from '../shared/vault-store';
+
+interface Props {
+  owner: string;
+  network: SuiNetwork;
+  bridgeUrl?: string;
+  tank?: PublicGasIkaTank | null;
+  ika?: IkaStatus;
+  aliases?: Array<{ name: string; address: string; kind?: string }>;
+  onError: (message: string | null) => void;
+}
+
+interface ChatLine {
+  role: 'user' | 'assistant';
+  text: string;
+  citations?: AiCitation[];
+  tools?: AiToolResult[];
+  privacy?: string;
+}
+
+const BACKEND_OPTIONS: Array<{ id: AiBackend; label: string }> = [
+  { id: 'local-retrieval', label: 'Offline Local' },
+  { id: 'local-ollama', label: 'Local Gemma/Ollama' },
+  { id: 'worker-ai', label: 'Cloudflare Agent' },
+];
+
+function workerOrigin(bridgeUrl?: string): string {
+  return (bridgeUrl || getConfiguredBridgeUrl()).replace(/\/+$/, '');
+}
+
+export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, onError }: Props) {
+  const [backend, setBackend] = useState<AiBackend>('local-retrieval');
+  const [inferenceUrl, setInferenceUrl] = useState('http://127.0.0.1:11434');
+  const [shareVault, setShareVault] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState<ChatLine[]>([]);
+  const [context, setContext] = useState<LocalAiContext>({ owner, network, tank, aliases });
+
+  const privacy = useMemo(() => privacyModeFor(backend), [backend]);
+
+  const refreshContext = useCallback(async () => {
+    const vault = await loadVaultState(owner, network);
+    const ikaAddresses = (ika?.addresses ?? []).map((row) => ({
+      id: `${row.chain}:${row.address}`,
+      address: row.address,
+      label: row.name || row.chain,
+    }));
+    if (ika?.dwalletId && ika.ethAddress) {
+      ikaAddresses.push({ id: ika.dwalletId, address: ika.ethAddress, label: 'Ika dWallet' });
+    }
+    setContext({
+      owner,
+      network,
+      vault,
+      tank,
+      aliases,
+      ikaAddresses,
+    });
+  }, [owner, network, tank, ika, aliases]);
+
+  useEffect(() => {
+    void refreshContext();
+  }, [refreshContext]);
+
+  async function send(): Promise<void> {
+    const message = draft.trim();
+    if (!message || busy) return;
+    setDraft('');
+    setBusy(true);
+    onError(null);
+    setLines((prev) => [...prev, { role: 'user', text: message }]);
+    try {
+      let result: AiTurnResult;
+      if (backend === 'worker-ai') {
+        const res = await fetch(`${workerOrigin(bridgeUrl)}/api/ai/chat`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            owner,
+            network,
+            agentCapId: context.vault?.agents.find((a) => !a.revoked)?.agentCapId,
+            shareVaultWithWorker: shareVault,
+            aliases,
+            ikaAddresses: context.ikaAddresses,
+            memoryNotes: shareVault ? context.memoryNotes : undefined,
+          }),
+        });
+        const body = await res.json() as AiTurnResult & { error?: string; ok?: boolean };
+        if (!res.ok) throw new Error(body.error || `Worker AI HTTP ${res.status}`);
+        result = body;
+      } else {
+        if ((backend === 'local-ollama' || backend === 'local-openai') && !isAllowedLocalInferenceUrl(inferenceUrl)) {
+          throw new Error('Inference URL is not on the localhost allowlist.');
+        }
+        result = await runLocalAiTurn({
+          message,
+          backend,
+          context,
+          inferenceUrl,
+          workerUrl: workerOrigin(bridgeUrl),
+        });
+      }
+      setLines((prev) => [...prev, {
+        role: 'assistant',
+        text: result.answer,
+        citations: result.citations,
+        tools: result.tools,
+        privacy: result.privacy.label,
+      }]);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : 'Ask AI failed.';
+      onError(text);
+      setLines((prev) => [...prev, { role: 'assistant', text: `I could not complete that turn: ${text}` }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card ask-ai">
+      <div className="ask-ai-head">
+        <div>
+          <h2>Ask AI</h2>
+          <p className="muted">Local-first answers with cited Walrus blobs. Agents never auto-sign USDC.</p>
+        </div>
+        <span className={`privacy-badge privacy-${privacy.id}`}>{privacy.label}</span>
+      </div>
+
+      <div className="ask-ai-controls">
+        <label>
+          Backend
+          <select value={backend} onChange={(e) => setBackend(e.target.value as AiBackend)}>
+            {BACKEND_OPTIONS.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
+          </select>
+        </label>
+        {backend === 'local-ollama' || backend === 'local-openai' ? (
+          <label>
+            Local inference URL
+            <input value={inferenceUrl} onChange={(e) => setInferenceUrl(e.target.value)} placeholder="http://127.0.0.1:11434" />
+          </label>
+        ) : null}
+        {backend === 'worker-ai' ? (
+          <label className="chip">
+            <input type="checkbox" checked={shareVault} onChange={(e) => setShareVault(e.target.checked)} />
+            Share vault context with the Worker
+          </label>
+        ) : null}
+      </div>
+
+      <div className="ask-ai-log" aria-live="polite">
+        {lines.length === 0 ? (
+          <p className="muted">Try “search my vault for travel docs”, “check the gas tank”, “lookup vitalik.eth”, or “pay an x402 resource”.</p>
+        ) : null}
+        {lines.map((line, i) => (
+          <div key={`${line.role}-${i}`} className={`ask-bubble ask-${line.role}`}>
+            <div className="ask-bubble-text">{line.text}</div>
+            {line.tools && line.tools.length > 0 ? (
+              <div className="tool-cards">
+                {line.tools.map((tool, j) => (
+                  <div key={`${tool.name}-${j}`} className={`tool-card ${tool.ok ? 'ok' : 'fail'}`}>
+                    <strong>{tool.name}</strong>
+                    <span>{tool.summary}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {line.citations && line.citations.length > 0 ? (
+              <ul className="citation-list">
+                {line.citations.map((cite) => (
+                  <li key={cite.id}>
+                    <span>{cite.title}</span>
+                    {cite.walrusBlobId ? (
+                      <button type="button" className="citation-link" onClick={() => void navigator.clipboard.writeText(cite.walrusBlobId!)}>
+                        Walrus {cite.walrusBlobId.slice(0, 10)}…
+                      </button>
+                    ) : null}
+                    {cite.timestampMs ? <span className="muted">{new Date(cite.timestampMs).toISOString()}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ))}
+      </div>
+
+      <form
+        className="ask-ai-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Ask about your vault, tank, aliases, or an x402 paywall"
+          disabled={busy}
+        />
+        <button className="btn btn-primary" type="submit" disabled={busy || !draft.trim()}>
+          {busy ? 'Thinking…' : 'Ask'}
+        </button>
+      </form>
+    </div>
+  );
+}

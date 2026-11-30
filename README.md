@@ -1,15 +1,54 @@
-# Sui USDC — Brave MV3 wallet
+# Brave Sui USDC
 
-A consumer-grade Brave (Chromium) Manifest V3 extension for **Circle USDC on Sui** with:
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-- **WaaP social login** (`@human.tech/waap-sdk` 1.3.0) — Google, X, Discord, GitHub, email, or phone. No seed phrases. Keys never leave the official WaaP iframe / MPC boundary.
-- **Ika dWallets** (`@ika.xyz/sdk` 0.3.1) — create or connect a 2PC-MPC dWallet under the WaaP Sui address for Bitcoin, Ethereum, and Solana readiness.
-- **Protocol-level gasless USDC** on Sui mainnet via `@mysten/sui` + `SuiGrpcClient` and `0x2::balance::send_funds` (minimum 0.01 USDC). The popup shows a **No network fee** badge.
-- **SuiNS** recipient resolution, Circle deny-list hook, and an optional Cloudflare Worker sponsor fallback for testnet or congestion.
-- **`@mysten/wallet-standard`** injection so Sui dapps in Brave discover this wallet.
-- **Personal private backend** — Seal-encrypted Walrus vault (Dropbox-like), revocable strawman `AgentCap`s with official `sui::allowance` USDC caps, and Walrus-backed agent memory. Move package: `move/personal_vault`.
+A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and a Cloudflare Worker that bridges human-controlled Web3 keys to an autonomous Web4 agentic layer.
 
-This follows the production flows already used in [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and the published Ika SDK documented by [`arbuthnot-eth/dika`](https://github.com/arbuthnot-eth/dika). WaaP is the Sui signer. Ika does not sign the USDC transfer; it adds multi-chain addresses under the same account.
+- **Web3 — Human-Controlled Core** (`passki` & Brave Wallet): passkeys, Brave Wallet / Brave Solana, WaaP, protocol-level zero-fee Sui USDC, ENSIP-9/19 multichain usernames, Ika dWallets, and `native/` C++20 + Rust FFI written to land in `brave-core`.
+- **Web4 — Autonomous Agentic Layer**: Lastbook-style local-first AI, Cloudflare Agents (`StrawmanAgentDO`), Sui `AgentCap` + `sui::allowance`, Personal Gas & IKA Tank, Walrus + Seal + Nautilus TEE verification, and **x402 zero-fee Sui USDC agentic payments**.
+
+Humans keep the keys. Scoped strawman agents act inside a budget you already signed.
+
+See [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
+
+Live Worker: [`https://sui-usdc-worker.brandon-arbuthnot.workers.dev`](https://sui-usdc-worker.brandon-arbuthnot.workers.dev)
+
+## Web3 — Human-Controlled Core
+
+This is the surface that should feel like **passki** and **Brave Wallet**: a person authenticates, holds the account, and signs.
+
+- **Passkeys first.** The popup CTA is **Continue with Passkey**. The HTTPS Worker bridge (`/auth-bridge` or `/waap-bridge`) uses Sui native WebAuthn secp256r1 passkeys (`@mysten/sui/keypairs/passkey`, `rpId = location.hostname`). The private key never leaves Brave / the OS authenticator.
+- **Brave Wallet / Wallet Standard** is the second path (`Connect Brave Wallet` on the same HTTPS page). `@mysten/wallet-standard` injection lets Sui dapps in Brave discover this wallet. Brave Solana can be paired with an Ika dWallet under the same Sui alias.
+- **WaaP** (`@human.tech/waap-sdk` 1.3.0) remains as a third social-login option (Google, X, Discord, GitHub, email, or phone). No seed phrases. Keys never leave the official WaaP iframe / MPC boundary. WaaP is started only after a click — auto-starting it on page load is what previously hit `Wallet ping timed out.`
+- **Protocol-level gasless USDC** on Sui via `@mysten/sui` + `SuiGrpcClient` and `0x2::balance::send_funds` (minimum 0.01 USDC). The popup shows a **No network fee** badge. This is the same settlement rail x402 uses in Web4.
+- **ENS Universal Username** — ENSIP-9 / SLIP-44 coin types (Sui 784, ETH 60, BTC 0, SOL 501), ENSIP-19 reverse/primary names, one-click record sync, and a single-call `GET /api/ens/lookup`.
+- **Ika dWallets** (`@ika.xyz/sdk` 0.3.1) — 2PC-MPC addresses for Bitcoin, Ethereum, and Solana under the same Sui owner. Ika does not sign the USDC transfer; it adds multi-chain addresses under the account.
+- **Native libraries** in [`native/`](native/) — a C++20 ENSIP-9/19 resolver and a Rust-to-C++ Sui FFI, both written to be brave-core-idiomatic. See [`native/README.md`](native/README.md).
+
+Canonical Circle USDC types:
+
+- Mainnet: `0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC`
+- Testnet: `0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC`
+
+## Web4 — Autonomous Agentic Layer
+
+Web4 is everything that can act *for* you without holding your root key.
+
+- **Lastbook-style local-first AI** (`src/shared/local-ai.ts`) with an Ask AI tab. Default mode is **Offline Local**: an in-memory BM25 index over decrypted Walrus vault records, memory notes, ENS/Sui aliases, Ika addresses, and Gas & IKA Tank state. Answers cite exact Walrus blob IDs and memory timestamps. Optional **Local Gemma/Ollama** talks only to a pinned `127.0.0.1` / `localhost` allowlist. **Cloudflare Agent** posts to `POST /api/ai/chat` (Workers AI or OpenRouter when configured; otherwise a deterministic tool-router so the route never 500s). Vault plaintext leaves the device only when you opt in.
+- **Deterministic tools** — `lookup_address`, `check_tank`, `search_vault`, `draft_usdc_send` (preview only, never auto-sign), and `pay_x402_resource`.
+- **Cloudflare Agents runtime** — `StrawmanAgentDO` is a native SQLite-backed Durable Object (`STRAWMAN_AGENTS`) with an automatic `AGENT_STORE` KV / memory fallback so the live Worker stays green if a DO migration cannot attach. HTTP + WebSocket at `/api/agents/:agentCapId/{chat,state,schedule}` (plural; does not collide with `/api/agent/*`).
+- **Sui `AgentCap` + `sui::allowance`** — disposable Ed25519 strawman keys with scoped rights (`READ_VAULT`, `WRITE_STORAGE`, `READ_MEMORY`, `APPEND_MEMORY`, `SPEND_USDC`). The agent never receives the passkey / Brave Wallet / WaaP / Ika root key. One-click revoke wipes the Worker-held secret.
+- **Personal Gas & IKA Tank** — a monthly USDC budget split into SUI and IKA, with auto-top-up thresholds, alias spend caps, and scheduled agent watches.
+- **Walrus + Seal + Nautilus** — Seal-encrypted Walrus vault and memory snapshots; Nautilus TEE attestation for address-lookup receipts; scoped agent swarm fan-out (`POST /api/swarm/fanout`).
+- **x402 over zero-fee Sui USDC** (`src/shared/x402.ts`, `worker/src/x402.ts`) — unpaid `GET /api/x402/resource` returns **HTTP 402 Payment Required** with `scheme: "exact"`, `network: "sui:mainnet"` or `sui:testnet`, Circle USDC, a recipient, a minimum of 0.01 USDC for protocol-gasless `0x2::balance::send_funds`, and an expiry. A paid request carries a base64 `X-PAYMENT` proof (Sui tx digest / signed gasless proof + `AgentCap` / `sui::allowance` budget). The Worker verifies, rejects replays and over-budget spends, debits the cap, and returns `200` with `X-PAYMENT-RESPONSE` plus the agentic resource.
+
+```
+Human (Web3)                         Agent (Web4)
+passkey / Brave Wallet / WaaP   -->  StrawmanAgentDO
+Ika dWallet + ENS username      -->  scoped AgentCap + sui::allowance
+0x2::balance::send_funds        -->  x402 X-PAYMENT (zero Sui gas)
+Walrus / Seal vault             -->  local-first AI citations
+```
 
 ## Architecture
 
@@ -18,31 +57,53 @@ Sui dapp  --Wallet Standard-->  inpage.js  -->  content.js  -->  background
                                                                   |
                                                          chrome.storage
                                                                   |
-Popup / side panel  --opens-->  HTTPS WaaP bridge (Cloudflare Worker
+Popup / side panel  --opens-->  HTTPS auth bridge (Cloudflare Worker
                                 or cloudflared tunnel)
                                                                   |
-                                                    WaaP iframe (waap.xyz)
+                         Passkey | Brave Wallet | WaaP iframe (waap.xyz)
                                                                   |
                                                           Ika WASM (DKG)
                                                                   |
                                                Sui gRPC-Web (SuiGrpcClient)
                                                POST /api/sponsor (fallback)
+                                               POST /api/ai/chat
+                                               /api/agents/:id/*  (DO or KV)
+                                               /api/x402/*        (402 / verify)
 ```
 
-1. **Sign in** opens the **HTTPS WaaP bridge** served by the Cloudflare Worker (`GET /waap-bridge`). `initWaaPSui` cannot complete its iframe ping from a `chrome-extension://` parent (`Wallet ping timed out` in Brave Nightly). The official `waap.xyz` iframe only handshakes with a real `https://` (or localhost) origin. The extension does **not** mount WaaP in the offscreen document when the bridge URL is set. The bridge tab talks back over `chrome.runtime.connect` (`externally_connectable`) with a one-time `state` nonce so random sites cannot spoof login.
-2. WaaP returns a Sui address. The extension stores only that address and UI state — never a seed, never a user share. Keep the bridge tab open to approve sends.
-3. **Send USDC** builds a PTB of `0x2::balance::send_funds` with the canonical Circle USDC type, empty `gasPayment`, and `gasPrice` / `gasBudget` of 0 when the SDK exposes `tx.balance()`. WaaP signs and executes. Below 0.01 USDC, self-sends, the zero address, and Circle deny-listed recipients are rejected.
-4. **Ika**: existing `DWalletCap` objects on the Sui address are discovered and shown (BTC / ETH / SOL). Creating a new dWallet derives a recoverable 32-byte seed in memory only: `sha256("brave-sui-usdc-ika-user-share-seed:v1" ‖ signatureBytes)` from two identical WaaP personal-message signatures (same method as passki, with this product’s own domain). Ika DKG currently uses **mainnet** table IDs only.
+1. **Sign in** opens the **HTTPS auth bridge** served by the Cloudflare Worker (`GET /waap-bridge`). `initWaaPSui` cannot complete its iframe ping from a `chrome-extension://` parent (`Wallet ping timed out` in Brave Nightly). The official `waap.xyz` iframe only handshakes with a real `https://` (or localhost) origin. The extension does **not** mount WaaP in the offscreen document when the bridge URL is set. The bridge tab talks back over `chrome.runtime.connect` (`externally_connectable`) with a one-time `state` nonce so random sites cannot spoof login.
+2. The selected signer returns a Sui address. The extension stores only that address and UI state — never a seed, never a user share. Keep the bridge tab open to approve sends.
+3. **Send USDC** builds a PTB of `0x2::balance::send_funds` with the canonical Circle USDC type, empty `gasPayment`, and `gasPrice` / `gasBudget` of 0 when the SDK exposes `tx.balance()`. The Web3 signer signs and executes. Below 0.01 USDC, self-sends, the zero address, and Circle deny-listed recipients are rejected.
+4. **Ika**: existing `DWalletCap` objects on the Sui address are discovered and shown (BTC / ETH / SOL). Creating a new dWallet derives a recoverable 32-byte seed in memory only: `sha256("brave-sui-usdc-ika-user-share-seed:v1" ‖ signatureBytes)` from two identical personal-message signatures (same method as passki, with this product’s own domain). Ika DKG currently uses **mainnet** table IDs only.
 
-Canonical USDC types:
+## Personal private backend
 
-- Mainnet: `0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC`
-- Testnet: `0xa1ec7fc00a6f40db9693ad1415d0c193ad3906494428cf252621037bd7117e29::usdc::USDC`
+The **Vault**, **Agents**, **Memory**, and **Ask AI** tabs turn the wallet into a consumer private backend on Sui + Walrus:
+
+- **Vault** — encrypt a note or file (Seal when `VITE_VAULT_PACKAGE_ID` is set; otherwise a local AES-GCM envelope), upload a deletable Walrus blob via the Worker proxy, and keep a user-owned blob registry.
+- **Agents** — mint a disposable Ed25519 strawman key with scoped rights and an optional official `sui::allowance` USDC cap. The agent never receives the Web3 root key.
+- **Memory** — run a bounded Worker task (`append_note` or `summarize`) under those scopes and append an encrypted snapshot to the `MemoryHead` chain on Walrus.
+- **Ask AI** — local-first retrieval with privacy-mode badges (`Offline Local`, `Local Gemma/Ollama`, `Cloudflare Agent`), cited Walrus blobs, and tool result cards.
+
+The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `seal_approve_owner`, `seal_approve_agent`). Testnet package: `0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f`. Publish with Sui CLI ≥ 1.80, then set `VITE_VAULT_PACKAGE_ID` / `VITE_VAULT_PACKAGE_LATEST`. Until then the UI works against local state + Walrus. Nautilus lookup intents live in `move/nautilus_lookup`.
+
+## Cloudflare Worker
+
+The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), and x402 (`/api/x402/resource`, `/api/x402/verify`). Full commands are in [`worker/README.md`](worker/README.md).
+
+```bash
+npm run worker:dev
+# in another terminal:
+cloudflared tunnel --url http://localhost:8787
+```
+
+The durable `AGENT_STORE` KV namespace is `c659a2c0949f4eef9388a5a390de68f9`. The `STRAWMAN_AGENTS` Durable Object binding is declared in `worker/wrangler.jsonc`; if a live deploy cannot attach the SQLite migration, those routes fall back to KV automatically.
 
 ## Setup
 
 ```bash
-cd /workspace/projects/brave-sui-usdc
+git clone https://github.com/arbuthnot-eth/brave-sui-usdc.git
+cd brave-sui-usdc
 cp .env.example .env        # optional
 npm install --legacy-peer-deps
 npm test
@@ -52,6 +113,15 @@ npm run build
 
 The packed extension is written to `dist/`.
 
+Native libraries (optional, not required to load the extension):
+
+```bash
+cmake -S native/ens_multichain_cpp -B .tmp-native-build/ens
+cmake --build .tmp-native-build/ens
+ctest --test-dir .tmp-native-build/ens --output-on-failure
+cargo test --manifest-path native/sui_core_ffi/Cargo.toml
+```
+
 ### Environment variables
 
 There is **no WaaP app ID**. Passki also uses none — only `initWaaPSui({ useStaging, config })`.
@@ -60,16 +130,17 @@ There is **no WaaP app ID**. Passki also uses none — only `initWaaPSui({ useSt
 | --- | --- | --- |
 | `VITE_SUI_NETWORK` | `mainnet` | `mainnet` or `testnet` |
 | `VITE_WAAP_STAGING` | `false` | `true` to point WaaP at staging |
-| `VITE_WAAP_BRIDGE_URL` | `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` | HTTPS Worker origin for WaaP login. Override with `http://localhost:8787` for local wrangler, or a trycloudflare.com URL. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
+| `VITE_WAAP_BRIDGE_URL` | `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` | HTTPS Worker origin for sign-in. Override with `http://localhost:8787` for local wrangler, or a trycloudflare.com URL. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
 | `VITE_SPONSOR_URL` | `${VITE_WAAP_BRIDGE_URL}/api/sponsor` | Worker gas station: `POST { transactionBlockB64, sender, network, mode? }` → `{ signature, digest? }` |
 | `VITE_CIRCLE_DENYLIST_URL` | _(empty)_ | Optional JSON deny list (array or `{ "addresses": [...] }`) |
 | `VITE_SUI_GRPC_URL` | official fullnode | Override the primary gRPC-Web URL |
+| `VITE_VAULT_PACKAGE_ID` | Testnet package when published | PersonalVault package id |
 
-Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ika.xyz/sdk`. No extra Ika API key is required.
+Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ika.xyz/sdk`. No extra Ika API key is required. Do not invent or commit `AGENT_STORE_KEY`, `OPENROUTER_API_KEY`, or `NAUTILUS_ENCLAVE_SECRET_KEY`.
 
 ## Sign-in
 
-The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worker bridge at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` (`/auth-bridge` or `/waap-bridge`) and uses Sui native WebAuthn secp256r1 passkeys (`@mysten/sui/keypairs/passkey`, `rpId = location.hostname`). The private key never leaves Brave / the OS authenticator. **Connect Brave Wallet** uses Wallet Standard on that same HTTPS page. **Continue with WaaP** remains as a third option (started only after a click — auto-starting WaaP on page load is what previously hit `Wallet ping timed out.`).
+The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worker bridge at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` (`/auth-bridge` or `/waap-bridge`) and uses Sui native WebAuthn secp256r1 passkeys. **Connect Brave Wallet** uses Wallet Standard on that same HTTPS page. **Continue with WaaP** remains as a third option (started only after a click).
 
 ## Load unpacked in Brave
 
@@ -79,42 +150,22 @@ The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worke
 4. Click **Load unpacked** and select the `dist/` folder (not the repo root).
 5. Start the Worker and (for real WaaP) a cloudflared HTTPS tunnel — see [`worker/README.md`](worker/README.md):
    `npm run worker:dev` and `cloudflared tunnel --url http://localhost:8787`.
-6. Pin **Sui USDC**. The popup defaults to the deployed Worker at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. Paste `http://localhost:8787` or a `*.trycloudflare.com` URL to override, then click **Continue with WaaP**. Complete social login in the HTTPS tab and keep that tab open to approve sends.
-
-
-## Personal private backend
-
-The **Vault**, **Agents**, and **Memory** tabs turn the wallet into a consumer private backend on Sui + Walrus:
-
-- **Vault** — encrypt a note or file (Seal when `VITE_VAULT_PACKAGE_ID` is set; otherwise a local AES-GCM envelope), upload a deletable Walrus blob via the Worker proxy, and keep a user-owned blob registry.
-- **Agents** — mint a disposable Ed25519 “strawman” key with scoped rights (`READ_VAULT`, `WRITE_STORAGE`, `READ_MEMORY`, `APPEND_MEMORY`, `SPEND_USDC`), optional official `sui::allowance` USDC cap, and one-click revoke (wipes the Worker-held key). The agent never receives the WaaP / Ika root key.
-- **Memory** — run a bounded Worker task (`append_note` or `summarize`) under those scopes and append an encrypted snapshot to the `MemoryHead` chain on Walrus.
-
-The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `seal_approve_owner`, `seal_approve_agent`). Publish it with Sui CLI ≥ 1.80, then set `VITE_VAULT_PACKAGE_ID` / `VITE_VAULT_PACKAGE_LATEST`. Until then the UI works against local state + Walrus.
-
-## Cloudflare Worker
-
-The Worker in `worker/` serves the HTTPS WaaP bridge, the locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), and the strawman agent runner (`/api/agent/*`). Full commands are in [`worker/README.md`](worker/README.md).
-
-```bash
-npm run worker:dev
-# in another terminal:
-cloudflared tunnel --url http://localhost:8787
-```
-
-## Push to GitHub
-
-This directory is a local git repo with an initial commit. It is not pushed until a repository URL exists.
-
-```bash
-cd /workspace/projects/brave-sui-usdc
-git remote add origin git@github.com:<org>/<repo>.git   # or https://github.com/<org>/<repo>.git
-git push -u origin main
-```
+6. Pin **Sui USDC**. The popup defaults to the deployed Worker at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. Paste `http://localhost:8787` or a `*.trycloudflare.com` URL to override, then choose a sign-in method. Keep the HTTPS tab open to approve sends.
 
 ## Security notes
 
-- Keys never leave WaaP. This extension does not generate, import, or persist seed phrases or Ika user shares (the share seed is memory-only for DKG). Strawman agent secrets are sent only to the Worker runner and are wiped on revoke; they are never stored next to the WaaP session.
+- Web3 keys never leave the chosen signer (passkey authenticator, Brave Wallet, or WaaP). This extension does not generate, import, or persist seed phrases or Ika user shares (the share seed is memory-only for DKG). Strawman agent secrets are sent only to the Worker runner and are wiped on revoke; they are never stored next to the session.
 - The Wallet Standard inpage script cannot see keys; it only forwards sign requests.
-- Extension CSP allows `wasm-unsafe-eval` (Ika WASM), WaaP frames at `https://waap.xyz` (and Silk aliases), and Sui / Ika HTTPS / WSS endpoints.
-- DKG is not a gasless USDC transfer and may need a little SUI or the optional sponsor hook. USDC sends on mainnet do not.
+- Local-first AI never sends vault plaintext off-device unless you enable **Share vault context with the Worker**. Local inference is pinned to localhost.
+- Agents never auto-sign USDC. `draft_usdc_send` is a preview; `pay_x402_resource` can only spend inside a pre-authorized `sui::allowance` cap.
+- Extension CSP allows `wasm-unsafe-eval` (Ika WASM), WaaP frames at `https://waap.xyz` (and Silk aliases), Sui / Ika / Walrus HTTPS / WSS endpoints, and localhost Ollama (`127.0.0.1:11434`).
+- DKG is not a gasless USDC transfer and may need a little SUI or the optional sponsor hook. USDC sends on mainnet — including x402 settlement — do not.
+
+## Repository
+
+Source of truth: [`https://github.com/arbuthnot-eth/brave-sui-usdc`](https://github.com/arbuthnot-eth/brave-sui-usdc).
+
+```bash
+git clone https://github.com/arbuthnot-eth/brave-sui-usdc.git
+git push origin main    # no force-push
+```
