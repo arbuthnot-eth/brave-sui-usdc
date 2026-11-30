@@ -1,3 +1,4 @@
+import { discoverCreatorFromDocument, isSafeCreatorDiscovery, type CreatorDiscovery } from '../shared/creatorDiscovery';
 import { CHANNEL_CONTENT, CHANNEL_INPAGE, type ExtRequest, type ExtResponse } from '../shared/messages';
 
 const script = document.createElement('script');
@@ -6,6 +7,25 @@ script.type = 'text/javascript';
 script.async = false;
 (document.head ?? document.documentElement).appendChild(script);
 script.addEventListener('load', () => script.remove());
+
+let lastDiscovery: CreatorDiscovery | null = null;
+
+function scanCreatorPage(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const discovered = discoverCreatorFromDocument(document);
+  lastDiscovery = discovered && isSafeCreatorDiscovery(discovered) ? discovered : null;
+}
+
+function scheduleScan(): void {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scanCreatorPage, { once: true });
+  } else {
+    scanCreatorPage();
+  }
+  window.addEventListener('load', scanCreatorPage, { once: true });
+}
+
+scheduleScan();
 
 window.addEventListener('message', (event: MessageEvent) => {
   if (event.source !== window) return;
@@ -23,4 +43,18 @@ window.addEventListener('message', (event: MessageEvent) => {
       '*',
     );
   });
+});
+
+chrome.runtime.onMessage.addListener((message: ExtRequest, _sender, sendResponse) => {
+  if (message?.type !== 'GET_CREATOR_DISCOVERY') return;
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      scanCreatorPage();
+      sendResponse({ ok: true, data: lastDiscovery } satisfies ExtResponse);
+    }, { once: true });
+    return true;
+  }
+  scanCreatorPage();
+  sendResponse({ ok: true, data: lastDiscovery } satisfies ExtResponse);
+  return true;
 });

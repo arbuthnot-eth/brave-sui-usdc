@@ -40,6 +40,15 @@ enum {
 #define SUI_FFI_DEFAULT_MAX_GAS_BUDGET_MIST 50000000ull
 #define SUI_FFI_FLAG_REJECT_SELF_TRANSFER 1u
 #define SUI_FFI_SUMMARY_BUFFER_LEN 1024u
+#define SUI_FFI_FW_ALLOW 0
+#define SUI_FFI_FW_REQUIRE_STEP_UP 1
+#define SUI_FFI_FW_BLOCK 2
+#define SUI_FFI_FW_REASON_PER_TX_CAP 1u
+#define SUI_FFI_FW_REASON_DAILY_CAP 2u
+#define SUI_FFI_FW_REASON_FIRST_TIME 4u
+#define SUI_FFI_FW_REASON_LOOKALIKE 8u
+#define SUI_FFI_FW_REASON_INVALID_TARGET 16u
+#define SUI_FFI_FLAG_FIRST_TIME_RECIPIENT 1u
 
 /* Normalize a Sui address to "0x" + 64 lowercase hex. `out_len` must be at
  * least SUI_FFI_ADDRESS_BUFFER_LEN. Never panics across the FFI boundary. */
@@ -100,6 +109,20 @@ int sui_inspect_gasless_usdc_tx(const char* sender,
                                 char* summary_out,
                                 size_t* summary_len,
                                 uint8_t digest_out[32]);
+
+/* Local-first spend firewall. Writes SUI_FFI_FW_* into *decision_out and a
+ * reason bitmask into *reasons_out. known_trusted_recipients is a comma
+ * or newline-separated list and may be NULL; target may be NULL. */
+int sui_evaluate_wallet_firewall(uint64_t amount_base_units,
+                                 uint64_t per_tx_cap_base_units,
+                                 uint64_t daily_cap_base_units,
+                                 uint64_t daily_spent_base_units,
+                                 uint32_t flags,
+                                 const char* candidate_recipient,
+                                 const char* known_trusted_recipients,
+                                 const char* target,
+                                 int* decision_out,
+                                 uint32_t* reasons_out);
 
 #ifdef __cplusplus
 }  /* extern "C" */

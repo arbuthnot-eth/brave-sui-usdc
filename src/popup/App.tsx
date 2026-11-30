@@ -8,9 +8,22 @@ import type { EnsLookupResult } from '../shared/ens-lookup';
 import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
+import { type CreatorDiscovery } from '../shared/creatorDiscovery';
 import { detectAddressPoisoning, nameGuardBadge, validateNameForDisplay } from '../shared/name-guard';
+import { buildPayLink } from '../shared/pay-link';
+import { qrSvg } from '../shared/qr';
 import { inspectGaslessUsdcTx, shortDigest, type InspectPreview } from '../shared/tx-inspect';
 import { formatUsdcFixed, looksLikeSuins, parseUsdc } from '../shared/usdc';
+import {
+  evaluateWalletFirewall,
+  firewallBadge,
+  isTrustedRecipient,
+  loadStoredFirewall,
+  policyFromStored,
+  recordSuccessfulSend,
+  saveStoredFirewall,
+  type StoredFirewall,
+} from '../shared/walletFirewall';
 import { AmbassadorsPanel } from './AmbassadorsPanel';
 import { AskAiPanel } from './AskAiPanel';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
@@ -53,6 +66,7 @@ export function App({ mode }: { mode: Mode }) {
   const [resolved, setResolved] = useState<string | null>(null);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
   const [confirmPreview, setConfirmPreview] = useState<InspectPreview | null>(null);
+  const [confirmFirewall, setConfirmFirewall] = useState<ReturnType<typeof evaluateWalletFirewall> | null>(null);
   const [ikaBusy, setIkaBusy] = useState<string | null>(null);
   const [ensSync, setEnsSync] = useState<EnsSyncPayload | null>(null);
   const [ensSyncBusy, setEnsSyncBusy] = useState<string | null>(null);
@@ -64,6 +78,10 @@ export function App({ mode }: { mode: Mode }) {
   const [lookupInput, setLookupInput] = useState('');
   const [lookup, setLookup] = useState<EnsLookupResult | null>(null);
   const [lookupBusy, setLookupBusy] = useState<string | null>(null);
+  const [creator, setCreator] = useState<CreatorDiscovery | null>(null);
+  const [firewall, setFirewall] = useState<StoredFirewall | null>(null);
+  const [payAmount, setPayAmount] = useState('1.00');
+  const [payMemo, setPayMemo] = useState('');
 
   const refresh = useCallback(async () => {
     const next = await extCall<WalletSession>({ type: 'GET_SESSION' });
@@ -81,6 +99,21 @@ export function App({ mode }: { mode: Mode }) {
     chrome.storage?.onChanged?.addListener(onChange);
     return () => chrome.storage?.onChanged?.removeListener(onChange);
   }, [refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadStoredFirewall().then((stored) => {
+      if (!cancelled) setFirewall(stored);
+    });
+    void extCall<CreatorDiscovery | null>({ type: 'GET_CREATOR_DISCOVERY' })
+      .then((found) => {
+        if (!cancelled) setCreator(found);
+      })
+      .catch(() => {
+        if (!cancelled) setCreator(null);
+      });
+    return () => { cancelled = true; };
+  }, [session?.account?.address, view]);
 
   useEffect(() => {
     if (!session?.account?.address) return;
@@ -337,29 +370,53 @@ export function App({ mode }: { mode: Mode }) {
     }
   };
 
-  const reviewSend = async () => {
+  const evaluateFirewallFor = (toAddress: string, amountUsdc: string) => {
+    const stored = firewall;
+    const firstTime = !isTrustedRecipient(toAddress, stored?.trustedRecipients ?? []);
+    const policy = policyFromStored(stored, firstTime);
+    // Include the user's own address as a poisoning reference.
+    if (session?.account?.address && !policy.trustedRecipients.includes(session.account.address)) {
+      policy.trustedRecipients = [...policy.trustedRecipients, session.account.address];
+    }
+    return evaluateWalletFirewall({
+      amountBaseUnits: parseUsdc(amountUsdc),
+      target: '0x2::balance::send_funds',
+      recipient: toAddress,
+      policy,
+    });
+  };
+
+  const reviewSend = async (override?: { recipient: string; amount: string; resolved?: string | null }) => {
+    const to = override?.recipient ?? recipient;
+    const amt = override?.amount ?? amount;
+    if (override) {
+      setRecipient(to);
+      setAmount(amt);
+      if (override.resolved) setResolved(override.resolved);
+      setView('send');
+    }
     setError(null);
     setSendResult(null);
     setBusy('Inspecting transfer…');
     try {
-      if (recipientBlocked) {
+      if (recipientBlocked && !override) {
         setError('Fix the recipient warning before reviewing this transfer.');
         return;
       }
-      parseUsdc(amount);
-      let resolvedAddress = resolved;
-      if (looksLikeSuins(recipient) || isEnsName(recipient)) {
-        const result = await extCall<{ address: string }>({ type: 'RESOLVE_RECIPIENT', input: recipient });
+      parseUsdc(amt);
+      let resolvedAddress = override?.resolved ?? resolved;
+      if (looksLikeSuins(to) || isEnsName(to)) {
+        const result = await extCall<{ address: string }>({ type: 'RESOLVE_RECIPIENT', input: to });
         resolvedAddress = result.address;
         setResolved(resolvedAddress);
       } else {
-        resolvedAddress = recipient.trim();
+        resolvedAddress = to.trim();
       }
       const payload = {
         sender: session!.account!.address,
-        recipient: recipient.trim(),
+        recipient: to.trim(),
         recipientAddress: resolvedAddress ?? undefined,
-        amount,
+        amount: amt,
         network,
         rejectSelfTransfer: true,
         knownAddresses: [session!.account!.address],
@@ -367,6 +424,7 @@ export function App({ mode }: { mode: Mode }) {
       const local = inspectGaslessUsdcTx(payload);
       if (!local.ok) {
         setConfirmPreview(null);
+        setConfirmFirewall(null);
         setError(local.error);
         return;
       }
@@ -384,6 +442,7 @@ export function App({ mode }: { mode: Mode }) {
             next = data.preview;
           } else if (data && data.ok === false) {
             setConfirmPreview(null);
+            setConfirmFirewall(null);
             setError(data.error ?? 'The worker rejected this transfer.');
             return;
           }
@@ -392,8 +451,10 @@ export function App({ mode }: { mode: Mode }) {
         }
       }
       setConfirmPreview(next);
+      setConfirmFirewall(evaluateFirewallFor(resolvedAddress ?? to.trim(), amt));
     } catch (err) {
       setConfirmPreview(null);
+      setConfirmFirewall(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
@@ -402,6 +463,7 @@ export function App({ mode }: { mode: Mode }) {
 
   const rejectSend = () => {
     setConfirmPreview(null);
+    setConfirmFirewall(null);
     setError(null);
     setNotice(null);
   };
@@ -418,6 +480,11 @@ export function App({ mode }: { mode: Mode }) {
       const result = await extCall<SendResult>({ type: 'SEND_USDC', recipient, amount });
       setSendResult(result);
       setConfirmPreview(null);
+      setConfirmFirewall(null);
+      const paid = parseUsdc(amount);
+      const nextFirewall = recordSuccessfulSend(firewall ?? await loadStoredFirewall(), confirmPreview.recipient, paid);
+      setFirewall(nextFirewall);
+      await saveStoredFirewall(nextFirewall);
       setNotice(result.gasless ? 'Sent with no network fee.' : 'Sent. A sponsor or network fee may have applied.');
       setAmount('');
       await refresh();
@@ -611,6 +678,36 @@ export function App({ mode }: { mode: Mode }) {
             <button className="btn btn-primary" onClick={() => setView('send')}>Send</button>
             <button className="btn btn-secondary" onClick={() => setView('receive')}>Receive</button>
           </div>
+          {creator ? (
+            <div className="card tip-bar">
+              <h2>Micro-tip this page</h2>
+              <p className="muted">
+                {creator.title ? <strong>{creator.title} — </strong> : null}
+                {creator.recipientInput} · zero-fee Circle USDC · $0.00 Gas Sponsored
+              </p>
+              {creator.nameGuard ? (
+                <span className={`safety-badge ${nameGuardBadge(creator.nameGuard).kind}`}>
+                  {nameGuardBadge(creator.nameGuard).label}
+                </span>
+              ) : (
+                <span className="safety-badge verified">Verified recipient</span>
+              )}
+              <div className="tip-amounts">
+                {creator.amounts.map((tip) => (
+                  <button
+                    key={tip}
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={Boolean(busy)}
+                    onClick={() => void reviewSend({ recipient: creator.recipientInput, amount: tip, resolved: creator.recipientAddress })}
+                  >
+                    ${tip}
+                  </button>
+                ))}
+              </div>
+              <p className="muted">Opens the Human-Verified Confirmation Sheet. WaaP, a passkey, or Brave Wallet can sign — nothing is signed automatically.</p>
+            </div>
+          ) : null}
           <div className="card">
             <h2>Ika dWallets</h2>
             <p className="muted">
@@ -833,9 +930,25 @@ export function App({ mode }: { mode: Mode }) {
                     <button type="button" className="ghost" onClick={() => void copyText(confirmPreview.digest)}>Copy</button>
                   </span>
                 </div>
+                {confirmFirewall ? (
+                  <div className="confirm-row">
+                    <span className="confirm-label">Firewall</span>
+                    <span>
+                      <span className={`safety-badge ${firewallBadge(confirmFirewall).kind}`}>
+                        {firewallBadge(confirmFirewall).label}
+                      </span>
+                      {confirmFirewall.decision === 'require-step-up' ? (
+                        <span className="muted confirm-sub">A first-time recipient or amount over your per-transaction cap needs an extra look before you sign.</span>
+                      ) : null}
+                      {confirmFirewall.decision === 'block' ? (
+                        <span className="muted confirm-sub">Approve &amp; Sign is disabled until this policy violation is resolved.</span>
+                      ) : null}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="confirm-actions">
                   <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={rejectSend}>Reject</button>
-                  <button type="button" className="btn btn-primary" disabled={Boolean(busy) || recipientBlocked} onClick={() => void send()}>
+                  <button type="button" className="btn btn-primary" disabled={Boolean(busy) || recipientBlocked || confirmFirewall?.decision === 'block'} onClick={() => void send()}>
                     {busy ? <span className="spinner" /> : null}
                     {busy ?? 'Approve & Sign'}
                   </button>
@@ -872,6 +985,19 @@ export function App({ mode }: { mode: Mode }) {
               <span className="muted">Minimum 0.01 USDC · Available {formatUsdcFixed(units, 2)}</span>
             </div>
             <div className="badge"><i />{gasless ? 'No network fee · Gas Sponsored' : 'Will use the sponsor hook if configured'}</div>
+            <div className="fw-settings">
+              <div className="fw-title">Local wallet firewall</div>
+              <p className="muted">Caps stay on this device. Default is 50 USDC per transaction and 200 USDC per UTC day.</p>
+              <div className="fw-grid">
+                <label>Per-tx cap
+                  <input value={firewall?.perTxCapUsdc ?? '50.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), perTxCapUsdc: e.target.value }))} />
+                </label>
+                <label>Daily cap
+                  <input value={firewall?.dailyCapUsdc ?? '200.00'} onChange={(e) => setFirewall((prev) => ({ ...(prev ?? { perTxCapUsdc: '50.00', dailyCapUsdc: '200.00', dailySpentBaseUnits: '0', dayStamp: '', trustedRecipients: [] }), dailyCapUsdc: e.target.value }))} />
+                </label>
+              </div>
+              <button type="button" className="ghost" onClick={() => { if (firewall) void saveStoredFirewall(firewall); setNotice('Firewall caps saved on this device.'); }}>Save caps</button>
+            </div>
             <button
               className="btn btn-primary btn-full"
               disabled={Boolean(busy) || !recipient || !amount || recipientBlocked}
@@ -899,12 +1025,44 @@ export function App({ mode }: { mode: Mode }) {
       ) : null}
 
       {view === 'receive' ? (
+        <>
         <div className="card">
           <h2>Your Sui address</h2>
           <p className="muted">Share this address to receive Circle USDC. Incoming transfers have no network fee on mainnet when they use protocol-level gasless USDC.</p>
           <div className="receive-box">{session!.account!.address}</div>
           <button className="btn btn-secondary btn-full" onClick={() => void copyText(session!.account!.address)}>Copy address</button>
         </div>
+        <div className="card">
+          <h2>Create a Zero-Fee Pay Link</h2>
+          <p className="muted">A portable payment request anyone can open. The official intent digest is computed only when the payer is known — we never invent a sender.</p>
+          <div className="field">
+            <label>Amount (USDC)</label>
+            <input inputMode="decimal" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="1.00" />
+          </div>
+          <div className="field">
+            <label>Memo (optional)</label>
+            <input value={payMemo} onChange={(e) => setPayMemo(e.target.value)} placeholder="Coffee" />
+          </div>
+          {(() => {
+            const origin = (session?.bridgeUrl ?? bridgeUrl ?? getConfiguredBridgeUrl()).replace(/\/$/, '');
+            let url = '';
+            try {
+              url = buildPayLink({ to: session!.account!.address, amount: payAmount, memo: payMemo, network }, origin);
+            } catch (err) {
+              return <p className="muted">{err instanceof Error ? err.message : 'Enter a valid amount to create a link.'}</p>;
+            }
+            const alias = session!.account!.address;
+            return (
+              <>
+                <div className="receive-box">{url}</div>
+                <div className="pay-qr" dangerouslySetInnerHTML={{ __html: qrSvg(url, 5) }} />
+                <button className="btn btn-secondary btn-full" onClick={() => void copyText(url)}>Copy pay link</button>
+                <p className="muted">Recipient {shortAddress(alias)}. The Blake2b-256 digest includes the payer, so it appears when they open the link or connect WaaP.</p>
+              </>
+            );
+          })()}
+        </div>
+        </>
       ) : null}
 
       {view === 'vault' ? (

@@ -39,6 +39,18 @@ pub const DEFAULT_MAX_GAS_BUDGET_MIST: u64 = 50_000_000;
 pub const FLAG_REJECT_SELF_TRANSFER: u32 = 1;
 pub const SUMMARY_BUFFER_LEN: usize = 1024;
 
+/// Wallet-firewall decisions written to `*decision_out` (the C ABI still
+/// returns `SUI_FFI_OK` or an argument error).
+pub const SUI_FFI_FW_ALLOW: i32 = 0;
+pub const SUI_FFI_FW_REQUIRE_STEP_UP: i32 = 1;
+pub const SUI_FFI_FW_BLOCK: i32 = 2;
+pub const SUI_FFI_FW_REASON_PER_TX_CAP: u32 = 1;
+pub const SUI_FFI_FW_REASON_DAILY_CAP: u32 = 2;
+pub const SUI_FFI_FW_REASON_FIRST_TIME: u32 = 4;
+pub const SUI_FFI_FW_REASON_LOOKALIKE: u32 = 8;
+pub const SUI_FFI_FW_REASON_INVALID_TARGET: u32 = 16;
+pub const FLAG_FIRST_TIME_RECIPIENT: u32 = 1;
+
 /// Official MystenLabs/nautilus weather `test_serde` / `test_verify_signature`
 /// vector (intent=0, timestamp_ms=1744038900000).
 pub const NAUTILUS_WEATHER_INTENT: u8 = 0;
@@ -765,6 +777,141 @@ pub extern "C" fn sui_inspect_gasless_usdc_tx(
     })
 }
 
+fn hex_body(address: &str) -> Option<String> {
+    let trimmed = address.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.len() < 8 || hex.len() % 2 != 0 {
+        return None;
+    }
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex.to_ascii_lowercase())
+}
+
+/// Classic prefix+suffix lookalike (first 4 and last 4 hex, middle differs).
+pub fn detect_address_poisoning(candidate: &str, known: &str) -> bool {
+    let Some(a) = hex_body(candidate) else { return false };
+    let Some(b) = hex_body(known) else { return false };
+    if a.len() != b.len() || a == b || a.len() < 8 {
+        return false;
+    }
+    a[..4] == b[..4] && a[a.len() - 4..] == b[b.len() - 4..]
+}
+
+pub fn evaluate_wallet_firewall(
+    amount_base_units: u64,
+    per_tx_cap_base_units: u64,
+    daily_cap_base_units: u64,
+    daily_spent_base_units: u64,
+    flags: u32,
+    candidate_recipient: Option<&str>,
+    known_trusted_recipients: &str,
+    target: Option<&str>,
+) -> (i32, u32) {
+    let mut reasons: u32 = 0;
+    let target = target.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(t) = target {
+        if t != SEND_FUNDS_TARGET {
+            reasons |= SUI_FFI_FW_REASON_INVALID_TARGET;
+        }
+    }
+    if let Some(candidate) = candidate_recipient.map(str::trim).filter(|s| !s.is_empty()) {
+        for known in known_trusted_recipients
+            .split(|c: char| c == '\n' || c == ',' || c == ';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if detect_address_poisoning(candidate, known) {
+                reasons |= SUI_FFI_FW_REASON_LOOKALIKE;
+                break;
+            }
+        }
+    }
+    if daily_cap_base_units > 0
+        && daily_spent_base_units
+            .saturating_add(amount_base_units)
+            > daily_cap_base_units
+    {
+        reasons |= SUI_FFI_FW_REASON_DAILY_CAP;
+    }
+    if (flags & FLAG_FIRST_TIME_RECIPIENT) != 0 {
+        reasons |= SUI_FFI_FW_REASON_FIRST_TIME;
+    }
+    if per_tx_cap_base_units > 0 && amount_base_units > per_tx_cap_base_units {
+        reasons |= SUI_FFI_FW_REASON_PER_TX_CAP;
+    }
+    let blocked = (reasons
+        & (SUI_FFI_FW_REASON_INVALID_TARGET
+            | SUI_FFI_FW_REASON_LOOKALIKE
+            | SUI_FFI_FW_REASON_DAILY_CAP))
+        != 0;
+    let step_up = (reasons & (SUI_FFI_FW_REASON_FIRST_TIME | SUI_FFI_FW_REASON_PER_TX_CAP)) != 0;
+    let decision = if blocked {
+        SUI_FFI_FW_BLOCK
+    } else if step_up {
+        SUI_FFI_FW_REQUIRE_STEP_UP
+    } else {
+        SUI_FFI_FW_ALLOW
+    };
+    (decision, reasons)
+}
+
+/// Evaluate local-first spend guardrails. Never allocates. `known_trusted`
+/// is a comma/newline-separated address list (may be NULL). `target` may
+/// be NULL (skipped). Writes the decision (`SUI_FFI_FW_*`) and reason
+/// bitmask into caller-owned outs.
+#[no_mangle]
+pub extern "C" fn sui_evaluate_wallet_firewall(
+    amount_base_units: u64,
+    per_tx_cap_base_units: u64,
+    daily_cap_base_units: u64,
+    daily_spent_base_units: u64,
+    flags: u32,
+    candidate_recipient: *const i8,
+    known_trusted_recipients: *const i8,
+    target: *const i8,
+    decision_out: *mut i32,
+    reasons_out: *mut u32,
+) -> i32 {
+    ffi_guard(|| {
+        if decision_out.is_null() || reasons_out.is_null() {
+            return SUI_FFI_INVALID_ARGUMENT;
+        }
+        let candidate = match cstr_opt(candidate_recipient) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let known = match cstr_opt(known_trusted_recipients) {
+            Ok(s) => s.unwrap_or(""),
+            Err(e) => return e,
+        };
+        let target = match cstr_opt(target) {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let (decision, reasons) = evaluate_wallet_firewall(
+            amount_base_units,
+            per_tx_cap_base_units,
+            daily_cap_base_units,
+            daily_spent_base_units,
+            flags,
+            candidate,
+            known,
+            target,
+        );
+        unsafe {
+            *decision_out = decision;
+            *reasons_out = reasons;
+        }
+        SUI_FFI_OK
+    })
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1127,6 +1274,81 @@ mod tests {
         assert_ne!(main.digest, test.digest);
         assert!(test.summary.contains(TESTNET_USDC_TYPE));
         assert!(test.summary.contains("0x0000000000000000000000000000000000000000000000000000000000000003"));
+    }
+
+
+    #[test]
+    fn firewall_allows_trusted_send_funds_within_caps() {
+        let (d, r) = evaluate_wallet_firewall(
+            1_000_000,
+            50_000_000,
+            200_000_000,
+            0,
+            0,
+            Some("0x2"),
+            "0x2",
+            Some(SEND_FUNDS_TARGET),
+        );
+        assert_eq!(d, SUI_FFI_FW_ALLOW);
+        assert_eq!(r, 0);
+    }
+
+    #[test]
+    fn firewall_blocks_drain_target_lookalike_and_daily_cap_and_steps_up() {
+        let (d, r) = evaluate_wallet_firewall(
+            1_000_000,
+            50_000_000,
+            200_000_000,
+            0,
+            0,
+            Some("0x2"),
+            "",
+            Some("0x2::coin::approve"),
+        );
+        assert_eq!(d, SUI_FFI_FW_BLOCK);
+        assert_ne!(r & SUI_FFI_FW_REASON_INVALID_TARGET, 0);
+
+        let known = "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let poison = "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789";
+        let (d, r) = evaluate_wallet_firewall(
+            1_000_000,
+            50_000_000,
+            200_000_000,
+            0,
+            0,
+            Some(poison),
+            known,
+            Some(SEND_FUNDS_TARGET),
+        );
+        assert_eq!(d, SUI_FFI_FW_BLOCK);
+        assert_ne!(r & SUI_FFI_FW_REASON_LOOKALIKE, 0);
+
+        let (d, r) = evaluate_wallet_firewall(
+            10_000_000,
+            50_000_000,
+            15_000_000,
+            10_000_000,
+            0,
+            Some("0x2"),
+            "",
+            Some(SEND_FUNDS_TARGET),
+        );
+        assert_eq!(d, SUI_FFI_FW_BLOCK);
+        assert_ne!(r & SUI_FFI_FW_REASON_DAILY_CAP, 0);
+
+        let (d, r) = evaluate_wallet_firewall(
+            60_000_000,
+            50_000_000,
+            200_000_000,
+            0,
+            FLAG_FIRST_TIME_RECIPIENT,
+            Some("0x2"),
+            "",
+            Some(SEND_FUNDS_TARGET),
+        );
+        assert_eq!(d, SUI_FFI_FW_REQUIRE_STEP_UP);
+        assert_ne!(r & SUI_FFI_FW_REASON_FIRST_TIME, 0);
+        assert_ne!(r & SUI_FFI_FW_REASON_PER_TX_CAP, 0);
     }
 
 }

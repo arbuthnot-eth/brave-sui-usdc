@@ -65,6 +65,7 @@ export interface SendResult {
 
 export type ExtRequest =
   | { type: 'PING' }
+  | { type: 'GET_CREATOR_DISCOVERY' }
   | { type: 'GET_SESSION' }
   | { type: 'SET_NETWORK'; network: SuiNetwork }
   | { type: 'CONNECT_WAAP' }

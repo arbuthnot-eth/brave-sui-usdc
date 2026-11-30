@@ -15,6 +15,10 @@
  *   GET  /api/ens/lookup      — single-call reverse + forward (primary Solana 501 + multichain)
  *   GET  /api/mvr/resolve     — MVR @org/pkg + ENS contract registry (ENSIP-11 L2s, mvr.* text)
  *   POST /api/tx/inspect      — gasless USDC intent preview (Circle USDC + send_funds + anti-spoof)
+ *   GET  /demo/creator        — live creator article with brave-usdc-recipient + x402 meta
+ *   GET  /api/creator/discover — SSRF-safe page identity discovery
+ *   GET  /pay                 — Brave Pay Link (zero-fee USDC + WaaP)
+ *   POST /api/pay-links/verify
  *   POST /api/swarm/lookup    — lookup + optional Walrus snapshot pin
  *   POST /api/swarm/fanout    — scoped strawman agent swarm fan-out
  *   GET  /api/tank/:owner     — Personal Gas & IKA Tank
@@ -46,7 +50,24 @@
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
 import { agentStoreMode, publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
-import { BRIDGE_JS } from './bridge-bundle.generated';
+import { BRIDGE_JS_GZIP_B64 } from './bridge-bundle.generated';
+
+let cachedBridgeJs: string | undefined;
+
+function gzipBytesFromB64(value: string): Uint8Array {
+  const bin = atob(value);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function decodeBridgeJs(): Promise<string> {
+  if (cachedBridgeJs) return cachedBridgeJs;
+  const stream = new Blob([gzipBytesFromB64(BRIDGE_JS_GZIP_B64)]).stream().pipeThrough(new DecompressionStream('gzip'));
+  cachedBridgeJs = await new Response(stream).text();
+  return cachedBridgeJs;
+}
+
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
 import { EnsHttpError, handleEnsResolve, handleEnsReverse, handleEnsTxParams } from './ens';
@@ -69,6 +90,14 @@ import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRe
 import { handleAmbassadorRoutes } from './ambassadors';
 import { handleMvrResolve, MvrHttpError, parseMvrNetwork } from './mvr';
 import { handleTxInspect, TxInspectHttpError } from './tx-inspect';
+import {
+  creatorDemoHtml,
+  handleCreatorDiscover,
+  handlePayLinkVerify,
+  handlePayPage,
+  PublicPageError,
+} from './public-pages';
+import { UnsafeUrlError } from '../../src/shared/safe-https';
 
 export { StrawmanAgentDO };
 
@@ -160,6 +189,10 @@ export default {
         ambassadors: true,
         mvr: true,
         txInspect: true,
+        creatorDiscovery: true,
+        payLinks: true,
+        walletFirewall: true,
+        waapOfficialSdk: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -169,13 +202,50 @@ export default {
       return new Response(request.method === 'HEAD' ? null : bridgePageHtml(), { status: 200, headers: PAGE_HEADERS });
     }
 
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/demo/creator') {
+      return new Response(request.method === 'HEAD' ? null : creatorDemoHtml(url.origin), { status: 200, headers: PAGE_HEADERS });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/pay') {
+      const page = await handlePayPage(url, env);
+      return new Response(request.method === 'HEAD' ? null : page.html, { status: page.status, headers: PAGE_HEADERS });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/creator/discover') {
+      try {
+        const target = url.searchParams.get('url') ?? '';
+        return json(await handleCreatorDiscover(target, env, url.origin), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        if (error instanceof UnsafeUrlError) {
+          return json({ ok: false, error: error.message, code: 'UNSAFE_URL' }, 400, origin, env, 'GET, OPTIONS');
+        }
+        if (error instanceof PublicPageError) {
+          return json({ ok: false, error: error.message, code: error.code }, error.status, origin, env, 'GET, OPTIONS');
+        }
+        return json({ ok: false, error: error instanceof Error ? error.message : 'Discovery failed.' }, 500, origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/pay-links/verify') {
+      try {
+        const body = await request.json();
+        return json(await handlePayLinkVerify(body, url.origin, env), 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        if (error instanceof PublicPageError) {
+          return json({ ok: false, error: error.message, code: error.code }, error.status, origin, env, 'POST, OPTIONS');
+        }
+        const message = error instanceof Error ? error.message : 'Pay link verification failed.';
+        return json({ ok: false, error: message, code: 'INVALID_ARGUMENT' }, 400, origin, env, 'POST, OPTIONS');
+      }
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/bridge.js') {
       const headers = new Headers({
         'content-type': 'application/javascript; charset=utf-8',
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
       });
-      return new Response(request.method === 'HEAD' ? null : BRIDGE_JS, { status: 200, headers });
+      return new Response(request.method === 'HEAD' ? null : await decodeBridgeJs(), { status: 200, headers });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/ens/resolve') {

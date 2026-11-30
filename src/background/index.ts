@@ -689,6 +689,18 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
     }
     case 'DAPP_DISCONNECT':
       return { ok: true };
+    case 'GET_CREATOR_DISCOVERY': {
+      const tabId = sender?.tab?.id
+        ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+      if (tabId == null) return null;
+      try {
+        const response = await chrome.tabs.sendMessage(tabId, { type: 'GET_CREATOR_DISCOVERY' }) as ExtResponse;
+        if (!response?.ok) return null;
+        return response.data ?? null;
+      } catch {
+        return null;
+      }
+    }
     case 'PING':
       return { ready: true, bridge: Boolean(await runtimeBridgeUrl()), bridgeConnected: Boolean(bridgePort) };
     default:

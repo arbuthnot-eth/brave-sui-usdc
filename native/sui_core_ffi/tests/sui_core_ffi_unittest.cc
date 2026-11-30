@@ -12,6 +12,7 @@
 using brave_wallet::sui::BuildGaslessUsdcSendIntent;
 using brave_wallet::sui::ByteView;
 using brave_wallet::sui::DecodeNautilusIntentScope;
+using brave_wallet::sui::EvaluateWalletFirewall;
 using brave_wallet::sui::InspectGaslessUsdcTx;
 using brave_wallet::sui::NormalizeAddress;
 using brave_wallet::sui::VerifyGaslessUsdcTransferBounds;
@@ -296,13 +297,47 @@ void TestInspect() {
 
 }  // namespace
 
+void TestFirewall() {
+  const auto ok = EvaluateWalletFirewall(
+      1000000, 50000000, 200000000, 0, 0, "0x2", "0x2",
+      SUI_FFI_SEND_FUNDS_TARGET);
+  EXPECT_EQ(ok.status, SUI_FFI_OK);
+  EXPECT_EQ(ok.decision, SUI_FFI_FW_ALLOW);
+  EXPECT_EQ(ok.reasons, 0u);
+
+  const auto drain = EvaluateWalletFirewall(
+      1000000, 50000000, 200000000, 0, 0, "0x2", "", "0x2::coin::approve");
+  EXPECT_EQ(drain.status, SUI_FFI_OK);
+  EXPECT_EQ(drain.decision, SUI_FFI_FW_BLOCK);
+  EXPECT_TRUE((drain.reasons & SUI_FFI_FW_REASON_INVALID_TARGET) != 0);
+
+  const auto step = EvaluateWalletFirewall(
+      60000000, 50000000, 200000000, 0, SUI_FFI_FLAG_FIRST_TIME_RECIPIENT, "0x2",
+      "", SUI_FFI_SEND_FUNDS_TARGET);
+  EXPECT_EQ(step.decision, SUI_FFI_FW_REQUIRE_STEP_UP);
+  EXPECT_TRUE((step.reasons & SUI_FFI_FW_REASON_FIRST_TIME) != 0);
+  EXPECT_TRUE((step.reasons & SUI_FFI_FW_REASON_PER_TX_CAP) != 0);
+
+  int decision = -1;
+  uint32_t reasons = 0;
+  EXPECT_EQ(sui_evaluate_wallet_firewall(1000000, 0, 0, 0, 0, "0x2", "",
+                                         SUI_FFI_SEND_FUNDS_TARGET, nullptr,
+                                         &reasons),
+            SUI_FFI_INVALID_ARGUMENT);
+  EXPECT_EQ(sui_evaluate_wallet_firewall(1000000, 0, 0, 0, 0, "0x2", "",
+                                         SUI_FFI_SEND_FUNDS_TARGET, &decision,
+                                         nullptr),
+            SUI_FFI_INVALID_ARGUMENT);
+}
+
 int main() {
   RUN_TEST(TestNormalize);
   RUN_TEST(TestGaslessIntent);
   RUN_TEST(TestNautilus);
   RUN_TEST(TestAdversarialFfi);
   RUN_TEST(TestInspect);
+  RUN_TEST(TestFirewall);
   std::cout << g_passed << " assertions passed, " << g_failed << " failed, "
-            << "5 test cases.\n";
+            << "6 test cases.\n";
   return g_failed == 0 ? 0 : 1;
 }

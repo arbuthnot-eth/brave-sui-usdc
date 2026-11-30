@@ -4,13 +4,19 @@
  * Passkeys and Wallet Standard wallets require this real https:// origin:
  * WebAuthn uses location.hostname as the rpId, and Brave injects providers here.
  *
- * WaaP stays as a third option. initWaaPSui + standard:connect matches
- * src/shared/waap.ts / passki, but it is started only on a user click.
- * Auto-starting WaaP on page load was a likely contributor to
- * `Wallet ping timed out.` (iframe handshake without a gesture, plus
- * third-party cookie restrictions on waap.xyz).
+ * WaaP is a third option, started only on a user click. Official API:
+ *   initWaaPSquid({ chains: ['evm','sui'], environment, deferIframe })
+ *   session.login() then optional squid.onboard(), then sui.connect()
+ *   and evm.request({ method: 'eth_requestAccounts' }).
+ * The deprecated initWaaPSui / useStaging / github socials are not used.
+ * The same /bridge.js bundle also boots Sign in with WaaP on /pay and
+ * /demo/creator (see bootPublicWaapPage).
  */
-import { initWaaPSui } from '@human.tech/waap-sdk';
+import {
+  connectWaapMultichain,
+  initWaapWallet,
+  type WaapWalletHandle,
+} from '../../src/shared/waap';
 import {
   BrowserPasskeyProvider,
   findCommonPublicKey,
@@ -63,10 +69,6 @@ function params(): URLSearchParams {
   return new URLSearchParams(window.location.search);
 }
 
-function staging(): boolean {
-  return params().get('staging') === 'true' || params().get('useStaging') === 'true';
-}
-
 function showChooser(visible: boolean): void {
   const el = document.getElementById('chooser');
   if (el) el.hidden = !visible;
@@ -116,7 +118,7 @@ function makePasskeyProvider(allowCrossPlatform: boolean): BrowserPasskeyProvide
 
 let passkeySigner: PasskeyKeypair | null = null;
 let standardWallet: { features?: Record<string, FeatureFn>; accounts?: unknown; name?: string } | null = null;
-let waapWallet: { features?: Record<string, FeatureFn>; accounts?: unknown } | null = null;
+let waapWallet: WaapWalletHandle | null = null;
 let authMethod: AuthMethod | null = null;
 let accounts: BridgeAccount[] = [];
 let passkeyPublicKeyB64: string | undefined;
@@ -194,8 +196,8 @@ async function handleBridgeRequest(active: chrome.runtime.Port, message: {
         if (disconnect) await disconnect();
       }
       if (waapWallet) {
-        const disconnect = feature(waapWallet, ['standard:disconnect']).disconnect;
-        if (disconnect) await disconnect();
+        await waapWallet.disconnect();
+        waapWallet = null;
       }
       passkeySigner = null;
       active.postMessage({ type: 'AUTH_BRIDGE_RESULT', requestId, ok: true, data: { disconnected: true } });
@@ -235,7 +237,13 @@ async function signTransaction(txBytes: Uint8Array): Promise<{ signature: string
     setStatus('Transaction approved. Relaying the signature to the extension.', 'ok');
     return { signature: signed.signature, bytes: signed.bytes };
   }
-  const wallet = standardWallet ?? waapWallet;
+  if (waapWallet && authMethod === 'waap') {
+    setStatus('Approve this Sui transaction in the official WaaP iframe…');
+    const signed = await waapWallet.signTransaction(txBytes);
+    setStatus('Transaction approved in WaaP. Relaying the signature to the extension.', 'ok');
+    return signed;
+  }
+  const wallet = standardWallet;
   if (!wallet) throw new Error('No signer is connected. Sign in again.');
   const fn = feature(wallet, ['sui:signTransaction', 'sui:signTransactionBlock']).signTransaction
     ?? (feature(wallet, ['sui:signTransactionBlock']) as { signTransactionBlock?: FeatureFn['signTransaction'] }).signTransactionBlock;
@@ -253,7 +261,11 @@ async function signAndExecute(txBytes: Uint8Array): Promise<{ digest?: string; s
     const signed = await signTransaction(txBytes);
     return signed;
   }
-  const wallet = standardWallet ?? waapWallet;
+  if (waapWallet && authMethod === 'waap') {
+    setStatus('Approve this Sui transaction in the official WaaP iframe…');
+    return waapWallet.signAndExecuteTransaction(txBytes);
+  }
+  const wallet = standardWallet;
   if (!wallet) throw new Error('No signer is connected. Sign in again.');
   const feat = feature(wallet, ['sui:signAndExecuteTransaction', 'sui:signAndExecuteTransactionBlock']);
   const fn = feat.signAndExecuteTransaction
@@ -278,7 +290,11 @@ async function signPersonalMessage(message: Uint8Array): Promise<{ signature: st
     const signed = await signer.signPersonalMessage(message);
     return { signature: signed.signature };
   }
-  const wallet = standardWallet ?? waapWallet;
+  if (waapWallet && authMethod === 'waap') {
+    setStatus('Approve this Sui personal message in the official WaaP iframe…');
+    return waapWallet.signPersonalMessage(message);
+  }
+  const wallet = standardWallet;
   if (!wallet) throw new Error('No signer is connected. Sign in again.');
   const feat = feature(wallet, ['sui:signPersonalMessage', 'sui:signMessage']);
   const fn = feat.signPersonalMessage ?? feat.signMessage;
@@ -385,35 +401,99 @@ async function connectWallet(): Promise<void> {
 
 async function connectWaap(): Promise<void> {
   setBusy(true);
-  setStatus('Opening WaaP… complete social login in the iframe when it appears.');
+  setStatus('Opening official WaaP… complete login in the iframe when it appears.');
   showChooser(false);
   try {
-    const raw = await initWaaPSui({
-      useStaging: staging(),
-      config: {
-        styles: { darkMode: true },
-        authenticationMethods: ['social', 'email', 'phone'],
-        allowedSocials: ['twitter', 'google', 'discord', 'github'],
-      },
-    });
-    waapWallet = raw as unknown as { features?: Record<string, FeatureFn>; accounts?: unknown };
-    const connect = feature(waapWallet, ['standard:connect']).connect;
-    if (!connect) throw new Error('WaaP wallet is missing standard:connect.');
-    setStatus('Complete social login in WaaP…');
-    await connect();
-    accounts = readAccounts(waapWallet);
+    const handle = await initWaapWallet();
+    waapWallet = handle;
+    accounts = handle.accounts().map((account) => ({ address: account.address, label: account.label ?? 'WaaP Sui' }));
     if (accounts.length === 0) throw new Error('WaaP login did not return a Sui account.');
     authMethod = 'waap';
-    walletName = undefined;
+    walletName = 'WaaP';
     passkeyPublicKeyB64 = undefined;
     passkeyCredentialIdB64 = undefined;
+    const evm = handle.evmAddress?.();
+    const evmNote = evm ? ` EVM ${evm.slice(0, 8)}… is available for ENS.` : '';
     await helloExtension();
+    setStatus(`WaaP connected as ${accounts[0].address.slice(0, 10)}…${evmNote}`, 'ok');
+    setBlurb('WaaP holds keys in the official human.tech iframe. EVM signs ENS / EIP-191 / EIP-712; Sui signs USDC send_funds. Nothing is signed until you approve it.');
   } catch (error) {
     showChooser(true);
     throw error;
   } finally {
     setBusy(false);
   }
+}
+
+async function bootPublicWaapPage(): Promise<boolean> {
+  const page = document.querySelector<HTMLElement>('[data-waap-page]');
+  if (!page) return false;
+  const status = document.getElementById('waap-status');
+  const setPageStatus = (message: string, kind: Status = 'info') => {
+    if (status) {
+      status.textContent = message;
+      status.className = `status ${kind === 'ok' ? 'ok' : kind === 'err' ? 'err' : ''}`;
+    }
+  };
+  const connect = async (evmOnly = false) => {
+    setPageStatus('Opening official WaaP… complete login in the iframe when it appears.');
+    const handle = evmOnly
+      ? await connectWaapMultichain()
+      : await initWaapWallet();
+    waapWallet = handle;
+    const sui = handle.accounts()[0]?.address;
+    const evm = handle.evmAddress?.();
+    setPageStatus(
+      `WaaP connected${sui ? ` · Sui ${sui.slice(0, 10)}…` : ''}${evm ? ` · EVM ${evm.slice(0, 8)}…` : ''}. Nothing is signed until you approve it.`,
+      'ok',
+    );
+    if (page.dataset.waapPage === 'pay' && sui) {
+      try {
+        const body = {
+          to: page.dataset.payTo,
+          amount: page.dataset.payAmount,
+          memo: page.dataset.payMemo,
+          network: page.dataset.payNetwork,
+          from: sui,
+        };
+        const res = await fetch('/api/pay-links/verify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const json = await res.json() as { digest?: string; error?: string; ok?: boolean };
+        const digestEl = document.getElementById('pay-digest');
+        if (json.digest && digestEl) digestEl.textContent = json.digest;
+        else if (!res.ok) setPageStatus(json.error ?? 'Could not compute the intent digest.', 'err');
+      } catch (error) {
+        setPageStatus(error instanceof Error ? error.message : String(error), 'err');
+      }
+    }
+  };
+  document.getElementById('btn-waap-connect')?.addEventListener('click', () => {
+    void connect(false).catch((error: unknown) => setPageStatus(error instanceof Error ? error.message : String(error), 'err'));
+  });
+  document.getElementById('btn-waap-evm')?.addEventListener('click', () => {
+    void connect(true).catch((error: unknown) => setPageStatus(error instanceof Error ? error.message : String(error), 'err'));
+  });
+  document.getElementById('btn-copy-link')?.addEventListener('click', () => {
+    const link = document.getElementById('btn-copy-link')?.getAttribute('data-link') ?? window.location.href;
+    void navigator.clipboard.writeText(link).then(
+      () => setPageStatus('Payment link copied.', 'ok'),
+      () => setPageStatus('Could not copy the payment link.', 'err'),
+    );
+  });
+  document.getElementById('btn-copy-intent')?.addEventListener('click', () => {
+    const digest = document.getElementById('pay-digest')?.textContent?.trim() ?? '';
+    const text = digest && digest.startsWith('0x')
+      ? digest
+      : 'Connect WaaP or open this link in the extension so the payer address can be included in the official intent digest.';
+    void navigator.clipboard.writeText(text).then(
+      () => setPageStatus('Unsigned intent / digest copied.', 'ok'),
+      () => setPageStatus('Could not copy the intent.', 'err'),
+    );
+  });
+  return true;
 }
 
 async function resumeForSigning(): Promise<void> {
@@ -500,6 +580,10 @@ function bindChooser(): void {
 }
 
 async function main(): Promise<void> {
+  if (await bootPublicWaapPage()) {
+    return;
+  }
+
   const extId = params().get('extId') ?? '';
   const state = params().get('state') ?? '';
   const action = params().get('action') ?? 'login';

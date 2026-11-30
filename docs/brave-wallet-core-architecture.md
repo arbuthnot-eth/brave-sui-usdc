@@ -123,7 +123,8 @@ components/brave_wallet/browser/sui_tx_manager.*  # new manager
 │                                                             │
 │  passkeys, Brave Wallet, Wallet Standard                    │
 │  ens_multichain_cpp  (ENSIP-9/11/19, ERC-3668, MVR text)    │
-│  sui_core_ffi        (gasless USDC BCS, Nautilus verify)    │
+│  sui_core_ffi        (gasless USDC BCS, Nautilus verify,    │
+│                       local wallet firewall)                │
 │  SuiTxManager confirmation UI                               │
 └──────────────────────────────┬──────────────────────────────┘
                                │ optional, user-opt-in
@@ -136,6 +137,10 @@ components/brave_wallet/browser/sui_tx_manager.*  # new manager
 │  GET  /api/mvr/resolve  Mysten MVR + ENS contract registry  │
 │  POST /api/tx/inspect   same USDC / send_funds / anti-spoof │
 │                         preview the native FFI produces     │
+│  GET  /demo/creator     live micro-tip + x402 article       │
+│  GET  /api/creator/discover  SSRF-safe page identity        │
+│  GET  /pay              Brave Pay Links (digest when payer  │
+│                         is known; official WaaP sign-in)    │
 │  /api/x402/*            HTTP 402 over zero-fee Sui USDC     │
 │  StrawmanAgentDO        Durable Objects / KV, AgentCap      │
 │  Walrus + Seal          encrypted vault, not in the browser │
@@ -181,6 +186,18 @@ same preview contract in TypeScript so reviewers can exercise the UX
 before the Mojo land, but they are not a dependency of the native
 libraries.
 
+`sui_evaluate_wallet_firewall` / `EvaluateWalletFirewall` is the local-first
+spend policy (per-tx cap, daily cap, first-time recipient, lookalike,
+`send_funds` only). The TypeScript twin (`src/shared/walletFirewall.ts`)
+must stay bit-compatible. Decision values are written to caller-owned
+outs; the function returns `SUI_FFI_OK` or an argument error.
+
+Official WaaP (`@human.tech/waap-sdk` 2.4.2) is a Web3 signer on HTTPS
+pages, not a `brave-core` library. EVM (`initWaaP()`, EIP-1193) signs
+ENS / EIP-191 / EIP-712; Sui (`initWaaP({ chain: 'sui' })`) signs
+`send_funds`. Multi-chain pages use `initWaaPSquid`. It is distinct from
+passkeys (secp256r1) and Ika dWallets.
+
 ## 4. What a first `brave-core` PR should contain
 
 A single, reviewable PR:
@@ -189,7 +206,7 @@ A single, reviewable PR:
    ENSIP-11 + ENSIP-19 + hardened CCIP-Read + `text`/`setText`, plus
    `ValidateNameForDisplay` / `DetectAddressPoisoning`.
 2. Land the `sui_core` Rust crate and C++ RAII header, including
-   `sui_inspect_gasless_usdc_tx`. Do **not** land `SuiTxManager` UI in
+   `sui_inspect_gasless_usdc_tx` and `sui_evaluate_wallet_firewall`. Do **not** land `SuiTxManager` UI in
    the same PR unless the FFI is already reviewed. Use
    `native/BUILD.gn.example` and `native/brave_wallet_sui.mojom` as the
    wiring map.

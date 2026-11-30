@@ -167,6 +167,35 @@ inline GaslessUsdcTxInspection InspectGaslessUsdcTx(
   return out;
 }
 
+struct WalletFirewallResult {
+  int status = SUI_FFI_OK;
+  int decision = SUI_FFI_FW_ALLOW;
+  uint32_t reasons = 0;
+};
+
+inline WalletFirewallResult EvaluateWalletFirewall(
+    uint64_t amount_base_units,
+    uint64_t per_tx_cap_base_units,
+    uint64_t daily_cap_base_units,
+    uint64_t daily_spent_base_units,
+    uint32_t flags,
+    std::string_view candidate_recipient,
+    std::string_view known_trusted_recipients,
+    std::string_view target) {
+  const std::string candidate(candidate_recipient);
+  const std::string known(known_trusted_recipients);
+  const std::string target_z(target);
+  WalletFirewallResult out;
+  const int rc = sui_evaluate_wallet_firewall(
+      amount_base_units, per_tx_cap_base_units, daily_cap_base_units,
+      daily_spent_base_units, flags,
+      candidate.empty() ? nullptr : candidate.c_str(),
+      known.empty() ? nullptr : known.c_str(),
+      target.empty() ? nullptr : target_z.c_str(), &out.decision, &out.reasons);
+  out.status = rc;
+  return out;
+}
+
 }  // namespace sui
 }  // namespace brave_wallet
 
