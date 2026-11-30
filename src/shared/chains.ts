@@ -2,7 +2,9 @@
  * Multi-chain address derivation from an Ika dWallet public key.
  * Adapted from passki `src/client/chains.ts` (itself adapted from
  * inkwell-finance/ows-ika, MIT). A secp256k1 dWallet covers BTC + EVM;
- * an ed25519 dWallet covers Solana.
+ * an ed25519 dWallet covers Solana. These addresses are controlled by the
+ * signed-in Sui alias: the Sui address that owns DWalletCap (and any
+ * resolved .sui / .eth universal username for that address).
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ripemd160 } from '@noble/hashes/legacy.js';

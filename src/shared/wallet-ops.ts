@@ -1,4 +1,4 @@
-import { getSponsorUrl, EXPLORER_TX, usdcType, type SuiNetwork } from './config';
+import { getConfiguredBridgeUrl, getSponsorUrl, EXPLORER_TX, usdcType, type SuiNetwork } from './config';
 import { loadDenyList } from './denylist';
 import { buildUsdcTransfer, buildUsdcTransferFromCoins, supportsProtocolGasless, txHasBalanceHelper } from './gasless';
 import { requestSponsor } from './sponsor';
@@ -41,9 +41,12 @@ export async function sendUsdc(opts: {
   amount: string;
   signAndExecute: (txBytes: Uint8Array) => Promise<{ digest: string }>;
   signTransaction: (txBytes: Uint8Array) => Promise<{ signature: string }>;
+  workerBaseUrl?: string;
 }): Promise<SendResult> {
   const denyList = await loadDenyList();
-  const resolved = await resolveRecipient(opts.recipientInput, opts.network);
+  const resolved = await resolveRecipient(opts.recipientInput, opts.network, {
+    workerBaseUrl: opts.workerBaseUrl ?? getConfiguredBridgeUrl(),
+  });
   const recipient = checkRecipientAllowed({
     recipient: resolved,
     sender: opts.sender,

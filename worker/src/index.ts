@@ -10,6 +10,8 @@
  *   POST /api/agent/register  — store a disposable strawman key only
  *   DELETE /api/agent/:id     — wipe that key on revoke
  *   POST /api/agent/run       — bounded task under AgentCap policy
+ *   GET  /api/ens/resolve     — ENS Universal Username (ENSIP-9 / SLIP-44)
+ *   GET  /api/ens/reverse     — primary ENS name for an EVM or Sui address
  */
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
@@ -17,6 +19,7 @@ import { agentStoreMode, publicAgentView, registerAgent, revokeAgent, runAgentTa
 import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
+import { EnsHttpError, handleEnsResolve, handleEnsReverse } from './ens';
 import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 
 const PAGE_HEADERS = {
@@ -110,6 +113,26 @@ export default {
         'x-content-type-options': 'nosniff',
       });
       return new Response(request.method === 'HEAD' ? null : BRIDGE_JS, { status: 200, headers });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/ens/resolve') {
+      try {
+        const name = url.searchParams.get('name') ?? '';
+        return json(await handleEnsResolve(name, env), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        const status = error instanceof EnsHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/ens/reverse') {
+      try {
+        const address = url.searchParams.get('address') ?? '';
+        return json(await handleEnsReverse(address, env), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        const status = error instanceof EnsHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
+      }
     }
 
     if (request.method === 'POST' && url.pathname === '/api/sponsor') {

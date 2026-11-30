@@ -14,4 +14,6 @@ interface Env {
   WALRUS_AGGREGATOR_URL?: string;
   VAULT_PACKAGE_ID?: string;
   VAULT_PACKAGE_LATEST?: string;
+  ETH_RPC_URL?: string;
+  ENS_UNIVERSAL_RESOLVER?: string;
 }

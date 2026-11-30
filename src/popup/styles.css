@@ -217,3 +217,17 @@ button { cursor: pointer; }
   font-size: 13px;
 }
 .file-row:first-of-type { border-top: 0; }
+
+.alias-name { display: block; font-size: 14px; font-weight: 650; }
+.addr-sub { display: block; margin-top: 2px; }
+.ens-records { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.ens-records-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ens-chip {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 12px; padding: 6px 8px; border-radius: 10px;
+  background: var(--bg-elev); border: 1px solid var(--line);
+}
+.ens-chip.match { color: var(--mint); border-color: transparent; background: var(--mint-dim); }
+.ens-chip.ready { color: var(--usdc); }
+.ens-chip.mismatch { color: var(--danger); background: var(--danger-dim); border-color: transparent; }
+.ens-link-field { margin-top: 10px; margin-bottom: 0; }

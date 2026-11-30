@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { authMethodLabel, sessionAuthMethod } from '../shared/auth';
 import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../shared/config';
 import { extCall } from '../shared/client';
+import { displaySuiAlias, isEnsName, type EnsMultichainRecords, type EnsRecordStatus } from '../shared/ens';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
@@ -16,6 +17,21 @@ function shortAddress(address: string): string {
 
 async function copyText(value: string): Promise<void> {
   await navigator.clipboard.writeText(value);
+}
+
+function ensStatusLabel(status: EnsRecordStatus): string {
+  if (status === 'match') return 'matches Ika';
+  if (status === 'ready') return 'ready to publish';
+  if (status === 'mismatch') return 'differs from Ika';
+  return 'not set';
+}
+
+function chainLabel(chain: string): string {
+  if (chain === 'sui') return 'Sui';
+  if (chain === 'eth') return 'EVM';
+  if (chain === 'btc') return 'BTC';
+  if (chain === 'sol') return 'SOL';
+  return chain;
 }
 
 export function App({ mode }: { mode: Mode }) {
@@ -48,7 +64,34 @@ export function App({ mode }: { mode: Mode }) {
     return () => chrome.storage?.onChanged?.removeListener(onChange);
   }, [refresh]);
 
+  useEffect(() => {
+    if (!session?.account?.address) return;
+    let cancelled = false;
+    void extCall<{ alias?: { ensName?: string; suinsName?: string }; ensRecords?: EnsMultichainRecords }>({ type: 'RESOLVE_OWN_ALIAS' })
+      .then((profile) => {
+        if (cancelled) return;
+        setSession((prev) => prev ? {
+          ...prev,
+          ensName: profile.alias?.ensName ?? prev.ensName,
+          suinsName: profile.alias?.suinsName ?? prev.suinsName,
+          ensRecords: profile.ensRecords ?? prev.ensRecords,
+        } : prev);
+      })
+      .catch(() => {
+        /* ENS lookup is optional and must not block the popup */
+      });
+    return () => { cancelled = true; };
+  }, [session?.account?.address, session?.ika?.ethAddress]);
+
   const connected = Boolean(session?.account?.address);
+  const aliasName = session?.account?.address
+    ? displaySuiAlias({
+        address: session.account.address,
+        ensName: session.ensName ?? session.account.ensName,
+        suinsName: session.suinsName ?? session.account.suinsName,
+      })
+    : undefined;
+  const ensRecords = session?.ensRecords;
   const units = session?.usdcBalanceUnits ? BigInt(session.usdcBalanceUnits) : 0n;
   const network: SuiNetwork = session?.network ?? getDefaultNetwork();
   const gasless = network === 'mainnet';
@@ -106,15 +149,38 @@ export function App({ mode }: { mode: Mode }) {
   };
 
   const resolveIfNeeded = async () => {
-    if (!looksLikeSuins(recipient)) {
+    if (!looksLikeSuins(recipient) && !isEnsName(recipient)) {
       setResolved(null);
       return;
     }
     try {
-      const result = await extCall<{ address: string }>({ type: 'RESOLVE_SUINS', name: recipient });
+      setError(null);
+      const result = await extCall<{ address: string }>({ type: 'RESOLVE_RECIPIENT', input: recipient });
       setResolved(result.address);
     } catch (err) {
       setResolved(null);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const linkEns = async (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed && !isEnsName(trimmed)) {
+      setError('Enter a valid ENS name (for example name.eth).');
+      return;
+    }
+    try {
+      const profile = await extCall<{ alias?: { ensName?: string; suinsName?: string }; ensRecords?: EnsMultichainRecords }>({
+        type: 'LINK_ENS_NAME',
+        name: trimmed || null,
+      });
+      setSession((prev) => prev ? {
+        ...prev,
+        ensName: profile.alias?.ensName,
+        suinsName: profile.alias?.suinsName ?? prev.suinsName,
+        ensRecords: profile.ensRecords ?? prev.ensRecords,
+      } : prev);
+    } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -264,7 +330,14 @@ export function App({ mode }: { mode: Mode }) {
             <div className="balance-label">USDC balance</div>
             <div className="balance">{formatUsdcFixed(units, 2)}<small>USDC</small></div>
             <div className="addr-row">
-              <span>{shortAddress(session!.account!.address)}</span>
+              <span>
+                {aliasName && aliasName !== session!.account!.address ? (
+                  <>
+                    <strong className="alias-name">{aliasName}</strong>
+                    <span className="mono addr-sub">{shortAddress(session!.account!.address)}</span>
+                  </>
+                ) : shortAddress(session!.account!.address)}
+              </span>
               <button type="button" onClick={() => void copyText(session!.account!.address)}>Copy</button>
             </div>
             <div className="badge-row">
@@ -284,7 +357,8 @@ export function App({ mode }: { mode: Mode }) {
           <div className="card">
             <h2>Ika dWallets</h2>
             <p className="muted">
-              Multi-chain addresses under your Sui account. USDC on Sui is signed by your passkey, Brave Wallet, or WaaP; Ika keeps BTC, ETH, and SOL ready.
+              Multi-chain addresses controlled by your Sui alias{aliasName && aliasName !== session!.account!.address ? ` (${aliasName})` : ''}.
+              USDC on Sui is signed by your passkey, Brave Wallet, or WaaP; Ika derives BTC, ETH, and SOL under that same owner.
             </p>
             {ika?.btcAddress ? (
               <div className="chain-row"><span>Bitcoin</span><span className="mono">{shortAddress(ika.btcAddress)}</span></div>
@@ -305,6 +379,36 @@ export function App({ mode }: { mode: Mode }) {
                 {ikaBusy ?? 'Enable Solana'}
               </button>
             ) : null}
+            {ensRecords ? (
+              <div className="ens-records">
+                <div className="ens-records-label">ENSIP-9 records {ensRecords.alias ? `for ${ensRecords.alias}` : ''}</div>
+                {ensRecords.records.filter((r) => r.expected || r.actual).map((record) => (
+                  <div key={record.chain} className={`ens-chip ${record.status}`}>
+                    <span>{chainLabel(record.chain)} {record.coinType}</span>
+                    <span>{ensStatusLabel(record.status)}</span>
+                  </div>
+                ))}
+                {ensRecords.readyToPublish ? (
+                  <p className="muted">ENS is ready to publish or sync the Sui-controlled Ika addresses.</p>
+                ) : null}
+                {ensRecords.allMatch ? (
+                  <p className="muted">All linked ENS coin records match this Sui alias.</p>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="field ens-link-field">
+              <label>ENS name</label>
+              <input
+                defaultValue={session?.ensName ?? session?.account?.ensName ?? ''}
+                placeholder="name.eth (optional)"
+                key={session?.ensName ?? session?.account?.ensName ?? 'ens'}
+                onBlur={(e) => {
+                  const next = e.target.value.trim();
+                  const current = session?.ensName ?? session?.account?.ensName ?? '';
+                  if (next !== current) void linkEns(next);
+                }}
+              />
+            </div>
             {ika?.note ? <p className="muted">{ika.note}</p> : null}
           </div>
           <div className="card">
@@ -323,10 +427,10 @@ export function App({ mode }: { mode: Mode }) {
         <>
           <div className="card">
             <div className="field">
-              <label>Recipient (Sui address or name.sui)</label>
+              <label>Recipient (Sui address, name.sui, or name.eth)</label>
               <input
                 value={recipient}
-                placeholder="0x… or alice.sui"
+                placeholder="0x…, alice.sui, or alice.eth"
                 onChange={(e) => { setRecipient(e.target.value); setResolved(null); }}
                 onBlur={() => void resolveIfNeeded()}
               />

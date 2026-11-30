@@ -1,6 +1,7 @@
 import type { AuthMethod } from './auth';
 import type { SuiNetwork } from './config';
 import { getDefaultNetwork } from './config';
+import type { EnsMultichainRecords } from './ens';
 import type { IkaStatus, SessionAccount, WalletSession } from './messages';
 
 const SESSION_KEY = 'sui-usdc:session';
@@ -12,6 +13,9 @@ export interface StoredSession {
   ika?: IkaStatus;
   connectedAt?: number;
   authMethod?: AuthMethod;
+  ensName?: string;
+  suinsName?: string;
+  ensRecords?: EnsMultichainRecords;
 }
 
 export async function loadStoredSession(): Promise<StoredSession> {
@@ -58,5 +62,8 @@ export function toWalletSession(
     ika: stored.ika,
     waapReady: extras.waapReady,
     authMethod,
+    ensName: stored.ensName ?? stored.account?.ensName,
+    suinsName: stored.suinsName ?? stored.account?.suinsName,
+    ensRecords: stored.ensRecords,
   };
 }

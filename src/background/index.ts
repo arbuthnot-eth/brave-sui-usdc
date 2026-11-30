@@ -17,6 +17,7 @@ import {
   isValidExtensionId,
   type StoredBridgeState,
 } from '../shared/bridge-auth';
+import { handleEnsWalletRequest } from '../shared/alias-profile';
 import { loadStoredSession, saveStoredSession, toWalletSession } from '../shared/session';
 import { fetchUsdcBalance } from '../shared/wallet-ops';
 
@@ -415,7 +416,10 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
         const stored = await loadStoredSession();
         if (!stored.account?.address) throw new Error('Sign in first.');
         const { getCrossChainStatus } = await import('../shared/ika');
-        const ika = await getCrossChainStatus(stored.account.address, stored.network ?? getDefaultNetwork());
+        const ika = await getCrossChainStatus(stored.account.address, stored.network ?? getDefaultNetwork(), {
+          ensName: stored.ensName ?? stored.account.ensName,
+          suinsName: stored.suinsName ?? stored.account.suinsName,
+        });
         await saveStoredSession({ ika });
         return ika;
       }
@@ -460,18 +464,18 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       if (!res.ok) throw new Error(res.error);
       return res.data;
     }
+    case 'RESOLVE_SUINS':
+    case 'RESOLVE_RECIPIENT':
+    case 'RESOLVE_ENS':
+    case 'RESOLVE_OWN_ALIAS':
+    case 'LINK_ENS_NAME':
+      return handleEnsWalletRequest(request, { workerBaseUrl: await runtimeBridgeUrl() });
     case 'SEND_USDC':
     case 'PROVISION_IKA':
-    case 'RESOLVE_SUINS':
     case 'DAPP_SIGN_TRANSACTION':
     case 'DAPP_SIGN_AND_EXECUTE':
     case 'DAPP_SIGN_PERSONAL_MESSAGE': {
       if (await runtimeBridgeUrl()) {
-        if (request.type === 'RESOLVE_SUINS') {
-          const { resolveSuinsName } = await import('../shared/suins');
-          const stored = await loadStoredSession();
-          return { address: await resolveSuinsName(request.name, stored.network ?? getDefaultNetwork()) };
-        }
         if (request.type === 'SEND_USDC') {
           const stored = await loadStoredSession();
           const senderAddr = stored.account?.address;
@@ -495,6 +499,7 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
           const network = stored.network ?? getDefaultNetwork();
           const ika = await withWaap(() => provisionDWallet(address, network, {
             requestedCurve: curveFromName(request.curve ?? 'secp256k1'),
+            alias: { ensName: stored.ensName ?? stored.account?.ensName, suinsName: stored.suinsName ?? stored.account?.suinsName },
             signTransaction: async (bytes) => signOnBridge(bytes),
             signAndExecuteTransaction: async (bytes) => signAndExecuteOnBridge(bytes, network),
             signPersonalMessage: async (message) => (await sendToBridge({ type: 'SIGN_PERSONAL_MESSAGE', messageB64: bytesToBase64(message) })) as { signature: string },

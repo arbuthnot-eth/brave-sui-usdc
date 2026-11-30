@@ -2,9 +2,11 @@
  * Ika dWallet integration, aligned with passki (`src/client/ika.ts`) and the
  * published `@ika.xyz/sdk` 0.3.x used in production.
  *
- * Sui USDC transfers are signed by WaaP. Ika dWallets live under that Sui
- * address and provide BTC / ETH / SOL readiness. DKG currently uses mainnet
- * table IDs only — the same restriction passki documents.
+ * Sui USDC transfers are signed by the signed-in Sui alias (passkey, Brave
+ * Wallet, or WaaP). Ika dWallets are derived under that alias: DWalletCap is
+ * owned by the Sui address, and the secp256k1 / ed25519 keys it controls
+ * produce the EVM, BTC, and SOL addresses published as ENSIP-9 records.
+ * DKG currently uses mainnet table IDs only — the same restriction passki documents.
  */
 import {
   Curve,
@@ -17,6 +19,7 @@ import {
 import { Transaction } from '@mysten/sui/transactions';
 import { DWALLET_CAP_TYPE, type SuiNetwork } from './config';
 import { deriveEd25519Addresses, deriveSecp256k1Addresses, type DerivedAddress } from './chains';
+import { displaySuiAlias, type SuiAlias } from './ens';
 import { getSuiGraphqlClient, getSuiGrpcClient } from './sui-clients';
 import { deriveUserEncryptionSeed } from './ika-user-seed';
 import type { IkaStatus } from './messages';
@@ -81,7 +84,11 @@ export async function getIkaClient(network: SuiNetwork): Promise<IkaClient> {
   return client;
 }
 
-export async function getCrossChainStatus(address: string, network: SuiNetwork): Promise<IkaStatus> {
+export async function getCrossChainStatus(
+  address: string,
+  network: SuiNetwork,
+  alias?: Pick<SuiAlias, 'ensName' | 'suinsName'>,
+): Promise<IkaStatus> {
   const status: IkaStatus = {
     hasDWallet: false,
     dwalletCount: 0,
@@ -89,6 +96,8 @@ export async function getCrossChainStatus(address: string, network: SuiNetwork):
     addresses: [],
     network,
     readyToSign: false,
+    ownerAddress: address,
+    ownerAlias: displaySuiAlias({ address, ensName: alias?.ensName, suinsName: alias?.suinsName }),
   };
 
   if (!ikaDkgSupported(network)) {
@@ -173,15 +182,16 @@ export interface ProvisionCallbacks {
   signPersonalMessage: (message: Uint8Array) => Promise<{ signature: string }>;
   onStatus?: (msg: string) => void;
   requestedCurve?: typeof Curve.SECP256K1 | typeof Curve.ED25519;
+  alias?: Pick<SuiAlias, 'ensName' | 'suinsName'>;
 }
 
 /**
- * Create or reconnect an Ika dWallet for the WaaP Sui address.
+ * Create or reconnect an Ika dWallet for the signed-in Sui alias owner.
  *
  * If a dWallet of the requested curve already exists, this returns its status
  * and does not run DKG. New DKG uses the official SDK (`IkaClient`,
  * `IkaTransaction`, `UserShareEncryptionKeys.fromRootSeedKey`, `prepareDKGAsync`,
- * `IkaTransaction.requestDWalletDKG`) and is signed by WaaP. DKG itself is not
+ * `IkaTransaction.requestDWalletDKG`) and is signed by that Sui address. DKG itself is not
  * a gasless USDC transfer and needs a small amount of SUI (or the optional
  * sponsor hook) plus IKA coin input the SDK requires.
  */
@@ -195,7 +205,7 @@ export async function provisionDWallet(
   const wantSol = curve === Curve.ED25519;
 
   log('Checking existing dWallets…');
-  const existing = await getCrossChainStatus(address, network);
+  const existing = await getCrossChainStatus(address, network, callbacks.alias);
   if (!wantSol && existing.btcAddress) {
     log('Already active.');
     return existing;
@@ -252,7 +262,7 @@ export async function provisionDWallet(
       curve,
     });
     const bytes = await tx.build({ client: grpc });
-    log('Confirm the Ika transaction in WaaP…');
+    log('Confirm the Ika transaction in your Sui wallet…');
     await callbacks.signAndExecuteTransaction(bytes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -262,12 +272,12 @@ export async function provisionDWallet(
   log('Waiting for the dWallet to become active…');
   for (let i = 0; i < 8; i++) {
     await new Promise((r) => setTimeout(r, 2000));
-    const next = await getCrossChainStatus(address, network);
+    const next = await getCrossChainStatus(address, network, callbacks.alias);
     if ((!wantSol && next.btcAddress) || (wantSol && next.solAddress) || next.hasDWallet) {
       return next;
     }
   }
-  return getCrossChainStatus(address, network);
+  return getCrossChainStatus(address, network, callbacks.alias);
 }
 
 export function curveFromName(name: 'secp256k1' | 'ed25519'): typeof Curve.SECP256K1 | typeof Curve.ED25519 {

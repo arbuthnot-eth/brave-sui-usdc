@@ -3,8 +3,11 @@
  * (`src/client/ika-user-seed.ts`) with a domain unique to this extension.
  *
  * The user signs a deterministic personal message twice (before first DKG)
- * with their WaaP Sui account. The seed is sha256(domain ‖ signatureBytes)
- * and is held only in memory — never written to disk or extension storage.
+ * with the signed-in Sui alias owner (the Sui address that will own DWalletCap).
+ * The payload is scoped to that address — not the mutable .eth / .sui label —
+ * so renaming the alias does not rotate the share-encryption seed.
+ * The seed is sha256(domain ‖ signatureBytes) and is held only in memory —
+ * never written to disk or extension storage.
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { IKA_SEED_DOMAIN, IKA_SEED_MESSAGE } from './config';

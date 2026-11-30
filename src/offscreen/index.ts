@@ -2,7 +2,7 @@ import type { ExtRequest, ExtResponse, IkaStatus } from '../shared/messages';
 import { getDefaultNetwork } from '../shared/config';
 import { curveFromName, getCrossChainStatus, provisionDWallet } from '../shared/ika';
 import { clearStoredSession, loadStoredSession, saveStoredSession, toWalletSession } from '../shared/session';
-import { resolveSuinsName } from '../shared/suins';
+import { handleEnsWalletRequest } from '../shared/alias-profile';
 import { initWaapWallet, type WaapWalletHandle } from '../shared/waap';
 import { fetchUsdcBalance, sendUsdc } from '../shared/wallet-ops';
 
@@ -91,10 +91,12 @@ async function handle(request: ExtRequest): Promise<unknown> {
       lastBalance = units;
       return sessionFromState();
     }
-    case 'RESOLVE_SUINS': {
-      const stored = await loadStoredSession();
-      return { address: await resolveSuinsName(request.name, stored.network ?? getDefaultNetwork()) };
-    }
+    case 'RESOLVE_SUINS':
+    case 'RESOLVE_RECIPIENT':
+    case 'RESOLVE_ENS':
+    case 'RESOLVE_OWN_ALIAS':
+    case 'LINK_ENS_NAME':
+      return handleEnsWalletRequest(request);
     case 'SEND_USDC': {
       const handle = await ensureWaap();
       const stored = await loadStoredSession();
@@ -114,7 +116,10 @@ async function handle(request: ExtRequest): Promise<unknown> {
     case 'GET_IKA_STATUS': {
       const stored = await loadStoredSession();
       if (!stored.account?.address) throw new Error('Sign in first.');
-      const ika = await getCrossChainStatus(stored.account.address, stored.network ?? getDefaultNetwork());
+      const ika = await getCrossChainStatus(stored.account.address, stored.network ?? getDefaultNetwork(), {
+        ensName: stored.ensName ?? stored.account.ensName,
+        suinsName: stored.suinsName ?? stored.account.suinsName,
+      });
       await saveStoredSession({ ika });
       return ika;
     }
@@ -125,6 +130,7 @@ async function handle(request: ExtRequest): Promise<unknown> {
       if (!address) throw new Error('Sign in first.');
       const ika: IkaStatus = await provisionDWallet(address, stored.network ?? getDefaultNetwork(), {
         requestedCurve: curveFromName(request.curve ?? 'secp256k1'),
+        alias: { ensName: stored.ensName ?? stored.account?.ensName, suinsName: stored.suinsName ?? stored.account?.suinsName },
         signTransaction: (bytes) => handle.signTransaction(bytes),
         signAndExecuteTransaction: (bytes) => handle.signAndExecuteTransaction(bytes),
         signPersonalMessage: (message) => handle.signPersonalMessage(message),

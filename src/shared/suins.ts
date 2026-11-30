@@ -1,7 +1,8 @@
 import { SuinsClient } from '@mysten/suins';
+import { getConfiguredBridgeUrl, type SuiNetwork } from './config';
+import { isEnsName, resolveEnsSuiAddress } from './ens';
 import { getSuiGraphqlClient, getSuiGrpcClient } from './sui-clients';
 import { UsdcValidationError, looksLikeSuins, normalizeSuiAddress } from './usdc';
-import type { SuiNetwork } from './config';
 
 export async function resolveSuinsName(name: string, network: SuiNetwork): Promise<string> {
   const trimmed = name.trim().toLowerCase();
@@ -32,10 +33,26 @@ export async function resolveSuinsName(name: string, network: SuiNetwork): Promi
   throw new UsdcValidationError(`Could not resolve ${trimmed}. Check the name and try again.`);
 }
 
-export async function resolveRecipient(input: string, network: SuiNetwork): Promise<string> {
+export async function resolveRecipient(
+  input: string,
+  network: SuiNetwork,
+  opts?: { workerBaseUrl?: string },
+): Promise<string> {
   const trimmed = input.trim();
   if (looksLikeSuins(trimmed)) {
     return resolveSuinsName(trimmed, network);
+  }
+  if (isEnsName(trimmed)) {
+    const workerBaseUrl = opts?.workerBaseUrl ?? getConfiguredBridgeUrl();
+    if (!workerBaseUrl) {
+      throw new UsdcValidationError('Set the HTTPS Worker URL to resolve ENS names.');
+    }
+    try {
+      return await resolveEnsSuiAddress(trimmed, workerBaseUrl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new UsdcValidationError(message);
+    }
   }
   return normalizeSuiAddress(trimmed);
 }

@@ -1,5 +1,6 @@
 import type { AuthMethod } from './auth';
 import type { SuiNetwork } from './config';
+import type { EnsMultichainRecords } from './ens';
 
 export const OFFSCREEN_URL = 'pages/offscreen.html';
 export const ONBOARDING_PATH = 'pages/onboarding.html';
@@ -15,6 +16,8 @@ export interface SessionAccount {
   passkeyPublicKeyB64?: string;
   passkeyCredentialIdB64?: string;
   walletName?: string;
+  ensName?: string;
+  suinsName?: string;
 }
 
 export interface IkaStatus {
@@ -29,6 +32,10 @@ export interface IkaStatus {
   network: 'mainnet' | 'testnet';
   readyToSign: boolean;
   note?: string;
+  /** Sui address that owns the DWalletCap / signs Ika DKG. */
+  ownerAddress?: string;
+  /** Display form of the Sui alias (.eth, .sui, or the address). */
+  ownerAlias?: string;
 }
 
 export interface WalletSession {
@@ -42,6 +49,9 @@ export interface WalletSession {
   bridgeUrl?: string;
   bridgeConnected?: boolean;
   authMethod?: AuthMethod;
+  ensName?: string;
+  suinsName?: string;
+  ensRecords?: EnsMultichainRecords;
 }
 
 export interface SendResult {
@@ -61,6 +71,10 @@ export type ExtRequest =
   | { type: 'DISCONNECT' }
   | { type: 'REFRESH_BALANCE' }
   | { type: 'RESOLVE_SUINS'; name: string }
+  | { type: 'RESOLVE_RECIPIENT'; input: string }
+  | { type: 'RESOLVE_ENS'; name: string }
+  | { type: 'RESOLVE_OWN_ALIAS' }
+  | { type: 'LINK_ENS_NAME'; name: string | null }
   | { type: 'SEND_USDC'; recipient: string; amount: string }
   | { type: 'GET_IKA_STATUS' }
   | { type: 'PROVISION_IKA'; curve?: IkaCurveName }
