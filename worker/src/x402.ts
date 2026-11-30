@@ -81,6 +81,7 @@ export function challengeFor(input: {
   resource?: string;
   payTo?: string;
   amountUnits?: bigint;
+  description?: string;
   error?: string;
   now?: number;
 }): X402Challenge {
@@ -89,7 +90,7 @@ export function challengeFor(input: {
     resource: input.resource ?? RESOURCE_PATH,
     payTo: input.payTo,
     amountUnits: input.amountUnits ?? MIN_USDC_BASE_UNITS,
-    description: 'Paid agentic resource (lookup / AI result) settled in zero-fee Sui USDC',
+    description: input.description ?? 'Paid agentic resource (lookup / AI result) settled in zero-fee Sui USDC',
     error: input.error,
     now: input.now,
   });
@@ -141,6 +142,9 @@ export async function settleX402(input: {
   resource?: string;
   network?: X402Network;
   now?: number;
+  payTo?: string;
+  amountUnits?: bigint;
+  description?: string;
   body?: { payment?: string; xPayment?: string; agentCapId?: string; usdcCapUnits?: string };
   receiptVerifier?: X402VerifyOptions['receiptVerifier'];
 }): Promise<
@@ -152,8 +156,8 @@ export async function settleX402(input: {
   const url = new URL(input.request.url);
   const network = input.network ?? parseX402Network(url.searchParams.get('network') ?? (input.body as { network?: string } | undefined)?.network);
   const resource = input.resource ?? (url.pathname || RESOURCE_PATH);
-  const payTo = merchantFor(input.env);
-  const challenge = challengeFor({ network, resource, payTo, now: input.now });
+  const payTo = input.payTo ?? merchantFor(input.env);
+  const challenge = challengeFor({ network, resource, payTo, amountUnits: input.amountUnits, description: input.description, now: input.now });
   const header = paymentFromRequest(input.request, input.body);
   if (!header) {
     return { status: 402, challenge };

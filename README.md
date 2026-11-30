@@ -41,6 +41,8 @@ Web4 is everything that can act *for* you without holding your root key.
 - **Personal Gas & IKA Tank** — a monthly USDC budget split into SUI and IKA, with auto-top-up thresholds, alias spend caps, and scheduled agent watches.
 - **Walrus + Seal + Nautilus** — Seal-encrypted Walrus vault and memory snapshots; Nautilus TEE attestation for address-lookup receipts; scoped agent swarm fan-out (`POST /api/swarm/fanout`).
 - **x402 over zero-fee Sui USDC** (`src/shared/x402.ts`, `worker/src/x402.ts`) — unpaid `GET /api/x402/resource` returns **HTTP 402 Payment Required** with `scheme: "exact"`, `network: "sui:mainnet"` or `sui:testnet`, Circle USDC, a recipient, a minimum of 0.01 USDC for protocol-gasless `0x2::balance::send_funds`, and an expiry. A paid request carries a base64 `X-PAYMENT` proof (Sui tx digest / signed gasless proof + `AgentCap` / `sui::allowance` budget). The Worker verifies, rejects replays and over-budget spends, debits the cap, and returns `200` with `X-PAYMENT-RESPONSE` plus the agentic resource.
+- **Portable MCP server** (`POST /api/mcp`, `src/shared/mcp-config.ts`) — JSON-RPC 2.0 Streamable HTTP so Cursor, Claude Code, Claude Desktop, ChatGPT MCP, Windsurf, Goose, or Open WebUI can call Web4 tools (`ens_lookup_address`, `tank_status`, `x402_resource_quote`, `list_hosted_models`, `agent_state`, `draft_zero_fee_usdc_send`) under a scoped `AgentCap` bearer token. The user's existing AI subscription stays inside that official client. **This Worker never proxies, scrapes, or resells Claude Pro/Max, ChatGPT Plus/Pro, Cursor Pro, or any other consumer subscription.**
+- **Open-weights x402 model hosting** (`POST /api/providers/register`, `GET /api/v1/models`, `POST /api/v1/chat/completions`) — only self-hosted engines (`ollama`, `vllm`, `llama.cpp`, `sglang`, `nautilus-tee`) may register. Consumer subscription domains are rejected. Unpaid completions return HTTP 402 with `payTo` set to the host's Sui address; paid `X-PAYMENT` settles zero-fee USDC to the host. Official metered API keys (for example OpenRouter) are **client-direct BYO-key only** (`GET /api/v1/byo-key`) and are never stored or forwarded by this Worker.
 
 ```
 Human (Web3)                         Agent (Web4)
@@ -69,6 +71,8 @@ Popup / side panel  --opens-->  HTTPS auth bridge (Cloudflare Worker
                                                POST /api/ai/chat
                                                /api/agents/:id/*  (DO or KV)
                                                /api/x402/*        (402 / verify)
+                                               POST /api/mcp      (official-client tools)
+                                               /api/v1/models + /api/v1/chat/completions
 ```
 
 1. **Sign in** opens the **HTTPS auth bridge** served by the Cloudflare Worker (`GET /waap-bridge`). `initWaaPSui` cannot complete its iframe ping from a `chrome-extension://` parent (`Wallet ping timed out` in Brave Nightly). The official `waap.xyz` iframe only handshakes with a real `https://` (or localhost) origin. The extension does **not** mount WaaP in the offscreen document when the bridge URL is set. The bridge tab talks back over `chrome.runtime.connect` (`externally_connectable`) with a one-time `state` nonce so random sites cannot spoof login.
@@ -89,7 +93,7 @@ The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `s
 
 ## Cloudflare Worker
 
-The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), and x402 (`/api/x402/resource`, `/api/x402/verify`). Full commands are in [`worker/README.md`](worker/README.md).
+The Worker in `worker/` (`sui-usdc-worker`) serves the HTTPS auth bridge, a locked-down `POST /api/sponsor` gas station, a CORS-clean Walrus proxy (`/api/walrus/*`), ENS lookup, the Gas & IKA Tank, swarm fan-out, the strawman agent runner (`/api/agent/*`), the Web4 agent runtime (`/api/agents/:id/*`, `POST /api/ai/chat`), x402 (`/api/x402/resource`, `/api/x402/verify`), the portable MCP server (`/api/mcp`), and ToS-compliant open-weights model hosting (`/api/providers/register`, `/api/v1/models`, `/api/v1/chat/completions`). Full commands are in [`worker/README.md`](worker/README.md).
 
 ```bash
 npm run worker:dev
@@ -157,7 +161,8 @@ The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worke
 - Web3 keys never leave the chosen signer (passkey authenticator, Brave Wallet, or WaaP). This extension does not generate, import, or persist seed phrases or Ika user shares (the share seed is memory-only for DKG). Strawman agent secrets are sent only to the Worker runner and are wiped on revoke; they are never stored next to the session.
 - The Wallet Standard inpage script cannot see keys; it only forwards sign requests.
 - Local-first AI never sends vault plaintext off-device unless you enable **Share vault context with the Worker**. Local inference is pinned to localhost.
-- Agents never auto-sign USDC. `draft_usdc_send` is a preview; `pay_x402_resource` can only spend inside a pre-authorized `sui::allowance` cap.
+- Agents never auto-sign USDC. `draft_usdc_send` / `draft_zero_fee_usdc_send` are previews; `pay_x402_resource` can only spend inside a pre-authorized `sui::allowance` cap.
+- Web4 portability is MCP + self-hosted open-weights only. Consumer AI subscriptions are not proxied, scraped, or resold. BYO metered API keys never touch this server.
 - Extension CSP allows `wasm-unsafe-eval` (Ika WASM), WaaP frames at `https://waap.xyz` (and Silk aliases), Sui / Ika / Walrus HTTPS / WSS endpoints, and localhost Ollama (`127.0.0.1:11434`).
 - DKG is not a gasless USDC transfer and may need a little SUI or the optional sponsor hook. USDC sends on mainnet — including x402 settlement — do not.
 

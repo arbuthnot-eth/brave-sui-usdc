@@ -23,6 +23,8 @@
     "src/strawman-agent-do.ts",
     "src/ai-chat.ts",
     "src/x402.ts",
+    "src/model-router.ts",
+    "src/mcp.ts",
     "worker-env.d.ts"
   ]
 }

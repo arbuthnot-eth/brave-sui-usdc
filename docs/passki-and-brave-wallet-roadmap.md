@@ -35,17 +35,23 @@ Web4 is allowed to *act*, not to *own*. Every spend goes through a capability th
 | Personal Gas & IKA Tank | Monthly USDC budget split into SUI / IKA, auto-top-up, alias caps | A Brave Wallet “gas tank” funded in USDC | Agents can watch the threshold; they cannot refill without a signed top-up |
 | Walrus + Seal + Nautilus | Encrypted personal vault / memory; TEE-attested lookup receipts; swarm fan-out | Private storage and verified lookup behind the Web3 account | Intent messages are BCS + Ed25519; signatures must not be invalidated by later metadata |
 | **x402 zero-fee Sui USDC** (`src/shared/x402.ts`, `/api/x402/*`) | HTTP `402 Payment Required` with `scheme: "exact"` on `sui:mainnet` / `sui:testnet`. `X-PAYMENT` carries a gasless `send_funds` proof and an AgentCap budget check. Replays and over-budget spends are rejected. | The Web4 payment rail for agent-to-service settlement; the Web3 wallet still originates the allowance | Minimum 0.01 USDC. Tool: `pay_x402_resource`. Response header: `X-PAYMENT-RESPONSE` |
+| **Portable MCP server** (`POST /api/mcp`) | JSON-RPC 2.0 Streamable HTTP tools for official AI clients, gated by `AgentCap` | A “Use Anywhere” panel in Brave Wallet / passki that copies Cursor and Claude Code config | ToS-compliant: the subscription stays in the official app. Never proxy Claude, ChatGPT, or Cursor. |
+| **Open-weights x402 model hosting** (`/api/providers/register`, `/api/v1/*`) | Self-hosted ollama / vLLM / llama.cpp / SGLang / Nautilus hosts earn zero-fee Sui USDC | Optional “Host a model, get paid” card next to the agent panel | Reject consumer subscription domains. BYO keys are client-direct only and are never stored. |
 
 ### x402 and why it is Web4
 
 x402 is not a new token and not a new chain. It is HTTP settlement on the same zero-fee Sui USDC path the human wallet already uses. An unpaid `GET /api/x402/resource` returns a payment requirement (`exact`, Circle USDC, recipient, amount ≥ 0.01, expiry). A scoped agent may attach `X-PAYMENT` and continue only inside its remaining `sui::allowance`. That is the contract: **Web3 authorizes, Web4 spends what was authorized.**
+
+### ToS-compliant portability
+
+Web4 agents should be usable from the user's existing AI subscription, but only in the official client. The MCP server at `POST /api/mcp` is the compliant path: Cursor, Claude Code, or Claude Desktop keeps the subscription, and calls our scoped tools. The model router at `/api/v1/chat/completions` pays self-hosted open-weights operators in USDC. Registering `claude.ai`, `chatgpt.com`, `cursor.com`, or similar consumer hosts is rejected. A personal OpenRouter (or other official) API key is used only inside that vendor's client — this Worker never stores or proxies it.
 
 ## Suggested implementation order for upstream
 
 1. **Brave Wallet / passki (Web3):** gasless `send_funds` USDC, passkey + Wallet Standard sign-in, ENSIP-9/19 username, Ika / Brave Solana account row, then the C++ / Rust native libraries.
 2. **passki policy objects (Web3→Web4 hinge):** `AgentCap` scopes and official `sui::allowance` so a human can cap an agent without sharing a key.
 3. **Wallet-adjacent Web4:** local-first Ask AI (offline default), Gas & IKA Tank, Walrus vault citations.
-4. **Hosted Web4:** Strawman Durable Object / Worker tool-router, Nautilus-attested lookup, x402 paywall negotiation.
+4. **Hosted Web4:** Strawman Durable Object / Worker tool-router, Nautilus-attested lookup, x402 paywall negotiation, portable MCP, and self-hosted open-weights model hosting.
 
 ## What should not be upstreamed as-is
 

@@ -1,0 +1,324 @@
+/**
+ * Portable MCP JSON-RPC 2.0 server (Streamable HTTP) at /api/mcp.
+ *
+ * Official AI clients keep the user's existing subscription. This Worker
+ * only exposes scoped Web4 tools — it never proxies a consumer AI app.
+ */
+
+import { MIN_USDC_BASE_UNITS } from '../../src/shared/config';
+import {
+  MCP_PROTOCOL_VERSION,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+  MCP_TOOL_NAMES,
+} from '../../src/shared/mcp-config';
+import { BYO_KEY_POLICY } from '../../src/shared/model-router';
+import { READ_MEMORY, SPEND_USDC } from '../../src/shared/strawman';
+import { getAgentPolicy } from './agent';
+import { getPublicTank } from './gas-tank';
+import { handleEnsLookup } from './lookup';
+import { listProviders } from './model-router';
+import { kvRuntimeStore, loadRuntimeState, routeStrawmanAgent, strawmanRuntimeEnabled } from './strawman-agent-do';
+import { challengeFor, parseX402Network } from './x402';
+
+export const MCP_TOOLS = [
+  {
+    name: 'ens_lookup_address' as const,
+    description: 'Resolve any EVM, Sui, or Solana address or ENS/SuiNS name to a verified ENS username plus primary Solana (501), Sui (784), EVM, and BTC records.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'ENS name, SuiNS name, or address' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'tank_status' as const,
+    description: 'Check the Personal Gas & IKA Tank quota, remaining USDC, SUI/IKA split, and auto-top-up threshold for an owner address.',
+    inputSchema: {
+      type: 'object',
+      properties: { owner: { type: 'string', description: 'Sui owner address' } },
+      required: ['owner'],
+    },
+  },
+  {
+    name: 'x402_resource_quote' as const,
+    description: 'Fetch HTTP 402 payment requirements for a zero-fee Sui USDC (0x2::balance::send_funds) resource.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        resource: { type: 'string' },
+        network: { type: 'string', description: 'sui:testnet or sui:mainnet' },
+        payTo: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'list_hosted_models' as const,
+    description: 'List self-hosted open-weights x402 model hosts and their per-1k-token USDC pricing. Consumer AI subscriptions are never listed or proxied.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'agent_state' as const,
+    description: 'Inspect a strawman agent’s StrawmanAgentDO (or KV fallback) state and allowed scopes. Requires an X-Agent-Cap or Authorization: Bearer token.',
+    inputSchema: {
+      type: 'object',
+      properties: { agentCapId: { type: 'string' } },
+    },
+  },
+  {
+    name: 'draft_zero_fee_usdc_send' as const,
+    description: 'Return an unsigned zero-fee 0x2::balance::send_funds preview. Never auto-signs. The Web3 wallet must confirm.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string' },
+        amount: { type: 'string', description: 'USDC amount (coins or base units)' },
+      },
+      required: ['to', 'amount'],
+    },
+  },
+];
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: unknown;
+}
+
+type JsonRpcId = string | number | null;
+
+function rpcResult(id: JsonRpcId, result: unknown): Record<string, unknown> {
+  return { jsonrpc: '2.0', id: id ?? null, result };
+}
+
+function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown): Record<string, unknown> {
+  return { jsonrpc: '2.0', id: id ?? null, error: data !== undefined ? { code, message, data } : { code, message } };
+}
+
+export function mcpDiscovery(): Record<string, unknown> {
+  return {
+    ok: true,
+    protocol: 'mcp',
+    transport: 'streamable-http',
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    jsonrpc: '2.0',
+    endpoint: '/api/mcp',
+    serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+    tools: [...MCP_TOOL_NAMES],
+    auth: {
+      optional: true,
+      headers: ['Authorization: Bearer <AgentCapId>', 'X-Agent-Cap: <AgentCapId>'],
+      note: 'Required for agent-scoped tools such as agent_state.',
+    },
+    tos: 'This MCP server does not proxy, scrape, or resell consumer AI subscriptions. Your official client keeps the subscription; this Worker only exposes scoped Web4 tools.',
+    byoKey: BYO_KEY_POLICY,
+  };
+}
+
+export function parseAgentCapToken(request: Request): string | undefined {
+  const header = request.headers.get('X-Agent-Cap') ?? request.headers.get('x-agent-cap');
+  if (header?.trim()) return header.trim();
+  const auth = request.headers.get('Authorization') ?? request.headers.get('authorization');
+  if (!auth) return undefined;
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || undefined;
+}
+
+export async function handleMcp(
+  request: Request,
+  env: Env,
+  cors: Headers,
+): Promise<Response> {
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const body = JSON.stringify(mcpDiscovery());
+    return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers: cors });
+  }
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), { status: 405, headers: cors });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonRpcResponse(rpcError(null, -32700, 'Parse error'), cors);
+  }
+
+  const batch = Array.isArray(payload);
+  const requests = (batch ? payload : [payload]) as JsonRpcRequest[];
+  const replies: Record<string, unknown>[] = [];
+  for (const item of requests) {
+    const reply = await handleMcpMessage(item, request, env, cors);
+    if (reply) replies.push(reply);
+  }
+  if (replies.length === 0) {
+    return new Response(null, { status: 204, headers: cors });
+  }
+  return jsonRpcResponse(batch ? replies : replies[0], cors);
+}
+
+async function handleMcpMessage(
+  item: JsonRpcRequest,
+  request: Request,
+  env: Env,
+  cors: Headers,
+): Promise<Record<string, unknown> | null> {
+  const id = item.id ?? null;
+  const isNotification = item.id === undefined;
+  if (item.jsonrpc !== '2.0' || typeof item.method !== 'string') {
+    return isNotification ? null : rpcError(id, -32600, 'Invalid Request');
+  }
+  const method = item.method;
+  if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+    return isNotification ? null : rpcResult(id, {});
+  }
+  if (method === 'ping') return rpcResult(id, {});
+  if (method === 'initialize') {
+    return rpcResult(id, {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+      instructions: 'Web4 tools for ENS lookup, Gas & IKA Tank, x402 Sui USDC quotes, open-weights model hosts, strawman agent state, and unsigned USDC drafts. Never auto-signs. Does not proxy consumer AI subscriptions.',
+    });
+  }
+  if (method === 'tools/list') {
+    return rpcResult(id, { tools: MCP_TOOLS });
+  }
+  if (method === 'tools/call') {
+    const params = (item.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+    if (!params.name || !MCP_TOOL_NAMES.includes(params.name as typeof MCP_TOOL_NAMES[number])) {
+      return rpcError(id, -32602, `Unknown tool: ${params.name ?? '(missing)'}`);
+    }
+    try {
+      const data = await callMcpTool(params.name, (params.arguments ?? {}) as Record<string, string>, request, env, cors);
+      return rpcResult(id, {
+        content: [{ type: 'text', text: typeof data.summary === 'string' ? data.summary : JSON.stringify(data, null, 2) }],
+        structuredContent: data,
+        isError: data.ok === false,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Tool failed';
+      const code = message.includes('AgentCap') || message.includes('Authorization') ? -32001 : -32000;
+      return rpcError(id, code, message);
+    }
+  }
+  return rpcError(id, -32601, `Method not found: ${method}`);
+}
+
+async function callMcpTool(
+  name: string,
+  args: Record<string, string>,
+  request: Request,
+  env: Env,
+  cors: Headers,
+): Promise<Record<string, unknown>> {
+  switch (name) {
+    case 'ens_lookup_address': {
+      const query = String(args.query ?? args.address ?? args.name ?? '').trim();
+      if (!query) return { ok: false, summary: 'Missing query' };
+      const data = await handleEnsLookup(query, env);
+      return { ok: true, summary: `ENS lookup for ${query} completed.`, data };
+    }
+    case 'tank_status': {
+      const owner = String(args.owner ?? args.address ?? '').trim();
+      if (!owner) return { ok: false, summary: 'Missing owner address' };
+      const tank = await getPublicTank(owner, env);
+      if (!tank) return { ok: false, summary: `No Gas & IKA Tank is configured for ${owner}.` };
+      return {
+        ok: true,
+        summary: `Tank remaining ${tank.remainingUsdcUnits} USDC units; needsTopUp=${tank.needsTopUp}.`,
+        tank,
+      };
+    }
+    case 'x402_resource_quote': {
+      const network = parseX402Network(args.network);
+      const challenge = challengeFor({
+        network,
+        resource: args.resource || '/api/x402/resource',
+        payTo: args.payTo || undefined,
+      });
+      return { ok: true, summary: `x402 exact payment required: ${challenge.accepts[0]?.maxAmountRequired} USDC units on ${network}.`, challenge };
+    }
+    case 'list_hosted_models': {
+      const providers = await listProviders(env);
+      return {
+        ok: true,
+        summary: providers.length === 0
+          ? 'No self-hosted open-weights model hosts are registered yet.'
+          : `${providers.length} self-hosted open-weights host(s) listed. Consumer subscriptions are never proxied.`,
+        data: providers,
+        byoKey: BYO_KEY_POLICY,
+      };
+    }
+    case 'agent_state': {
+      const presented = parseAgentCapToken(request);
+      if (!presented) throw new Error('agent_state requires X-Agent-Cap or Authorization: Bearer <AgentCap>');
+      const requested = String(args.agentCapId ?? presented).trim();
+      if (requested !== presented) throw new Error('AgentCap token does not match the requested agentCapId');
+      const policy = await getAgentPolicy(requested, env);
+      if (!policy) throw new Error('Unknown or unregistered AgentCap');
+      if (policy.revoked) throw new Error('AgentCap has been revoked');
+      if (policy.expiresMs <= Date.now()) throw new Error('AgentCap has expired');
+      const routed = await routeStrawmanAgent(
+        new Request(`https://sui-usdc-worker.local/api/agents/${encodeURIComponent(requested)}/state`),
+        env,
+        cors,
+      );
+      const runtime = routed ? await routed.json() as Record<string, unknown> : {
+        runtime: strawmanRuntimeEnabled(env),
+        state: await loadRuntimeState(kvRuntimeStore(env), requested, false),
+      };
+      return {
+        ok: true,
+        summary: `Agent ${requested} scopes=${policy.scopes} (READ_MEMORY=${(policy.scopes & READ_MEMORY) !== 0}, SPEND_USDC=${(policy.scopes & SPEND_USDC) !== 0}).`,
+        policy: {
+          agentCapId: policy.agentCapId,
+          agentAddress: policy.agentAddress,
+          scopes: policy.scopes,
+          expiresMs: policy.expiresMs,
+          revoked: policy.revoked,
+          vaultId: policy.vaultId,
+        },
+        runtime,
+      };
+    }
+    case 'draft_zero_fee_usdc_send': {
+      const to = String(args.to ?? '').trim();
+      const amount = parseDraftAmount(args.amount);
+      if (!to) return { ok: false, summary: 'Missing recipient' };
+      if (amount === null || amount < MIN_USDC_BASE_UNITS) {
+        return { ok: false, summary: 'Amount must be at least 0.01 USDC for protocol-gasless send_funds.' };
+      }
+      const preview = {
+        to,
+        amountUsdcUnits: amount.toString(),
+        amountUsdc: (Number(amount) / 1_000_000).toFixed(2),
+        method: '0x2::balance::send_funds',
+        gasless: true,
+        autoSign: false as const,
+        note: 'Preview only — the Web3 wallet (passki / Brave Wallet) must confirm. Agents never auto-sign.',
+      };
+      return { ok: true, summary: `Draft ${preview.amountUsdc} USDC to ${to}, gasless. Unsigned preview only.`, preview };
+    }
+    default:
+      return { ok: false, summary: `Unknown tool ${name}` };
+  }
+}
+
+function parseDraftAmount(raw: string | undefined): bigint | null {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  if (/^[0-9]+$/.test(text)) {
+    const value = BigInt(text);
+    return value >= MIN_USDC_BASE_UNITS && text.length >= 5 ? value : value * 1_000_000n;
+  }
+  if (!/^[0-9]+(\.[0-9]+)?$/.test(text)) return null;
+  return BigInt(Math.round(Number(text) * 1_000_000));
+}
+
+function jsonRpcResponse(body: unknown, cors: Headers): Response {
+  const headers = new Headers(cors);
+  headers.set('Content-Type', 'application/json');
+  return new Response(JSON.stringify(body), { status: 200, headers });
+}

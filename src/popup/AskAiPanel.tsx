@@ -13,6 +13,7 @@ import {
 } from '../shared/local-ai';
 import type { IkaStatus } from '../shared/messages';
 import { loadVaultState } from '../shared/vault-store';
+import { UseAnywhereMcpCard } from './McpAndHostCards';
 
 interface Props {
   owner: string;
@@ -133,6 +134,12 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, onEr
   }
 
   return (
+    <>
+    <UseAnywhereMcpCard
+      bridgeUrl={bridgeUrl}
+      agentCapId={context.vault?.agents.find((agent) => !agent.revoked)?.agentCapId}
+      onError={onError}
+    />
     <div className="card ask-ai">
       <div className="ask-ai-head">
         <div>
@@ -217,5 +224,6 @@ export function AskAiPanel({ owner, network, bridgeUrl, tank, ika, aliases, onEr
         </button>
       </form>
     </div>
+    </>
   );
 }

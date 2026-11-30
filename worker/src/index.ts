@@ -26,7 +26,14 @@
  *   POST /api/agents/:id/schedule
  *   GET  /api/x402/resource   — HTTP 402 Payment Required (zero-fee Sui USDC)
  *   POST /api/x402/verify
+ *   GET  /api/mcp             — MCP discovery (Streamable HTTP)
+ *   POST /api/mcp             — MCP JSON-RPC 2.0 (official AI clients; no subscription proxy)
+ *   POST /api/providers/register — self-hosted open-weights x402 hosts (ToS-guarded)
+ *   GET  /api/v1/models
+ *   GET  /api/v1/byo-key      — official client-direct BYO-key policy (keys never stored)
+ *   POST /api/v1/chat/completions — 402 / X-PAYMENT to the host payout address
  */
+
 
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
@@ -49,6 +56,8 @@ import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 import { aiBackendMode, handleAiChat } from './ai-chat';
 import { handleX402 } from './x402';
 import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
+import { handleMcp } from './mcp';
+import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
 
 export { StrawmanAgentDO };
 
@@ -97,7 +106,7 @@ function corsHeaders(origin: string | null, env: Env, methods: string): Headers 
   });
   if (origin && isAllowedApiOrigin(origin, env)) {
     headers.set('access-control-allow-origin', origin);
-    headers.set('access-control-allow-headers', 'content-type, x-payment, payment-required, x-payment-response, payment-response');
+    headers.set('access-control-allow-headers', 'content-type, authorization, x-agent-cap, x-payment, payment-required, x-payment-response, payment-response, mcp-session-id');
     headers.set('access-control-expose-headers', 'x-payment, payment-required, x-payment-response, payment-response');
     headers.set('access-control-allow-methods', methods);
     headers.set('vary', 'origin');
@@ -135,6 +144,8 @@ export default {
         ai: aiBackendMode(env),
         durableObjects: strawmanRuntimeEnabled(env),
         x402: true,
+        mcp: true,
+        modelRouter: true,
       });
       const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
@@ -406,6 +417,26 @@ export default {
         return json({ ok: false, error: 'Method not allowed' }, 405, origin, env, 'GET, POST, OPTIONS');
       }
       return handleX402(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
+    }
+
+    if (url.pathname === '/api/mcp') {
+      return handleMcp(request, env, corsHeaders(origin, env, 'GET, POST, OPTIONS'));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/providers/register') {
+      return handleProviderRegister(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/v1/models') {
+      return handleModelsList(env, corsHeaders(origin, env, 'GET, OPTIONS'));
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/api/v1/byo-key') {
+      return handleByoKey(corsHeaders(origin, env, 'GET, OPTIONS'));
+    }
+
+    if (url.pathname === '/api/v1/chat/completions') {
+      return handleChatCompletions(request, env, corsHeaders(origin, env, 'POST, OPTIONS'));
     }
 
     if (url.pathname.startsWith('/api/agents/')) {

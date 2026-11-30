@@ -272,3 +272,8 @@ button { cursor: pointer; }
 .citation-link { border: 0; background: transparent; color: var(--usdc-2); cursor: pointer; padding: 0; text-decoration: underline; }
 .ask-ai-form { display: flex; gap: 8px; }
 .ask-ai-form input { flex: 1; }
+
+/* MCP portability + open-weights host cards */
+.mcp-endpoint { font-size: 11px; word-break: break-all; margin: 8px 0; }
+.mcp-copy-row { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; }
+.host-model-card .chip { margin: 8px 0 10px; }

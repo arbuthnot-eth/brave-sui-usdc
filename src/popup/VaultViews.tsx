@@ -33,6 +33,7 @@ import {
 } from '../shared/vault-store';
 import { parseUsdc } from '../shared/usdc';
 import type { SwarmResult } from '../shared/swarm';
+import { HostOpenModelCard, UseAnywhereMcpCard } from './McpAndHostCards';
 
 function shortId(value: string): string {
   if (value.length <= 18) return value;
@@ -439,6 +440,20 @@ export function AgentsPanel({
           </div>
         ) : null}
       </div>
+
+      <UseAnywhereMcpCard
+        bridgeUrl={bridgeUrl}
+        agentCapId={vault?.agents.find((row) => !row.revoked)?.agentCapId}
+        onNotice={onNotice}
+        onError={onError}
+      />
+      <HostOpenModelCard
+        bridgeUrl={bridgeUrl}
+        defaultPayout={owner}
+        network={network}
+        onNotice={onNotice}
+        onError={onError}
+      />
     </>
   );
 }
