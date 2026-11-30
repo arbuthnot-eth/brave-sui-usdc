@@ -16,6 +16,7 @@ worker/.dev.vars
 worker/public/bridge.js
 worker/public/bridge.js.map
 worker/public/assets/
+worker/src/bridge-bundle.generated.ts
 
 # Sui Move build artifacts
 move/**/build/

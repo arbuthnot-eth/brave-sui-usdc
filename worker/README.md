@@ -33,6 +33,7 @@ This builds `worker/public/bridge.js` and starts Wrangler at <http://localhost:8
 ```bash
 curl -i http://localhost:8787/health
 curl -i http://localhost:8787/waap-bridge
+curl -sI http://localhost:8787/bridge.js
 ```
 
 ### HTTPS via cloudflared (recommended for WaaP)
@@ -49,15 +50,20 @@ Then load the unpacked extension from `dist/` and click **Continue with WaaP**.
 
 If the hostname is issued but the page returns Cloudflare **530**, the connector could not reach the tunnel edge. Quick tunnels need outbound **UDP/TCP 7844** to `*.v2.argotunnel.com`. `--protocol http2` is worth trying when only QUIC is blocked; it still uses 7844, so a network that blocks that port entirely cannot serve trycloudflare.com and should use a named tunnel or `wrangler deploy` to `*.workers.dev` instead.
 
+`GET /bridge.js` is served from the Worker module itself (the Vite bridge bundle is embedded at build time). That works in `wrangler dev` and when the script is uploaded through the Workers Scripts API, without depending on a Wrangler `ASSETS` binding.
+
 ### Deploy
 
+Live Worker: <https://sui-usdc-worker.brandon-arbuthnot.workers.dev>
+
+The extension defaults to that URL. Override with `VITE_WAAP_BRIDGE_URL=http://localhost:8787` or the popup field for local wrangler. Optional sponsor key:
+
 ```bash
-npx wrangler login
 npx wrangler secret put SPONSOR_PRIVATE_KEY --config worker/wrangler.jsonc
 npm run worker:deploy
 ```
 
-The result is `https://sui-usdc-worker.<account>.workers.dev`. Put that URL in `VITE_WAAP_BRIDGE_URL` and `VITE_SPONSOR_URL` (append `/api/sponsor` for the latter), then rebuild the extension.
+`GET /bridge.js` is a bundled JavaScript module (`Content-Type: application/javascript; charset=utf-8`).
 
 ## `POST /api/sponsor`
 

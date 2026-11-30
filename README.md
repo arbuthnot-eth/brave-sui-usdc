@@ -60,7 +60,7 @@ There is **no WaaP app ID**. Passki also uses none — only `initWaaPSui({ useSt
 | --- | --- | --- |
 | `VITE_SUI_NETWORK` | `mainnet` | `mainnet` or `testnet` |
 | `VITE_WAAP_STAGING` | `false` | `true` to point WaaP at staging |
-| `VITE_WAAP_BRIDGE_URL` | `http://localhost:8787` | HTTPS Worker / cloudflared origin for WaaP login. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
+| `VITE_WAAP_BRIDGE_URL` | `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` | HTTPS Worker origin for WaaP login. Override with `http://localhost:8787` for local wrangler, or a trycloudflare.com URL. Set to `off` only to force the legacy in-extension iframe (broken in Brave). |
 | `VITE_SPONSOR_URL` | `${VITE_WAAP_BRIDGE_URL}/api/sponsor` | Worker gas station: `POST { transactionBlockB64, sender, network, mode? }` → `{ signature, digest? }` |
 | `VITE_CIRCLE_DENYLIST_URL` | _(empty)_ | Optional JSON deny list (array or `{ "addresses": [...] }`) |
 | `VITE_SUI_GRPC_URL` | official fullnode | Override the primary gRPC-Web URL |
@@ -75,7 +75,7 @@ Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ik
 4. Click **Load unpacked** and select the `dist/` folder (not the repo root).
 5. Start the Worker and (for real WaaP) a cloudflared HTTPS tunnel — see [`worker/README.md`](worker/README.md):
    `npm run worker:dev` and `cloudflared tunnel --url http://localhost:8787`.
-6. Pin **Sui USDC**. Paste the Worker or `*.trycloudflare.com` URL into the popup if it is not localhost, then click **Continue with WaaP**. Complete social login in the HTTPS tab and keep that tab open to approve sends.
+6. Pin **Sui USDC**. The popup defaults to the deployed Worker at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev`. Paste `http://localhost:8787` or a `*.trycloudflare.com` URL to override, then click **Continue with WaaP**. Complete social login in the HTTPS tab and keep that tab open to approve sends.
 
 
 ## Personal private backend

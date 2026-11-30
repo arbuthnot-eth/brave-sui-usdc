@@ -2,6 +2,7 @@
  * Cloudflare Worker for the Sui USDC Brave extension.
  *
  *   GET  /  or  /waap-bridge  — HTTPS page that runs initWaaPSui
+ *   GET  /bridge.js           — embedded WaaP bridge module (no ASSETS binding required)
  *   GET  /health              — liveness
  *   POST /api/sponsor         — locked-down sponsored-tx gas station
  *   PUT  /api/walrus/publish  — CORS-clean Walrus publisher proxy
@@ -13,6 +14,7 @@
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
 import { publicAgentView, registerAgent, revokeAgent, runAgentTask } from './agent';
+import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
 import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
@@ -90,12 +92,23 @@ export default {
       return json({ ok: true }, 204, origin, env);
     }
 
-    if (request.method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/health')) {
-      return json({ ok: true, service: 'sui-usdc-worker' }, 200, origin, env);
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/health' || url.pathname === '/api/health')) {
+      const body = JSON.stringify({ ok: true, service: 'sui-usdc-worker' });
+      const headers = corsHeaders(origin, env, 'GET, HEAD, OPTIONS');
+      return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
     }
 
-    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/waap-bridge')) {
-      return new Response(bridgePageHtml(), { status: 200, headers: PAGE_HEADERS });
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/waap-bridge')) {
+      return new Response(request.method === 'HEAD' ? null : bridgePageHtml(), { status: 200, headers: PAGE_HEADERS });
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/bridge.js') {
+      const headers = new Headers({
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      return new Response(request.method === 'HEAD' ? null : BRIDGE_JS, { status: 200, headers });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/sponsor') {

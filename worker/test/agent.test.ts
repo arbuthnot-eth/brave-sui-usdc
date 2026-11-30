@@ -68,7 +68,38 @@ describe('agent runner policy', () => {
 });
 
 describe('worker HTTP endpoints', () => {
-  it('allows chrome-extension and bridge origins for API CORS', () => {
+  it('serves the embedded bridge.js module without an ASSETS binding', async () => {
+    const get = await worker.fetch(new Request('http://localhost:8787/bridge.js'));
+    expect(get.status).toBe(200);
+    expect(get.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+    const body = await get.text();
+    expect(body.length).toBeGreaterThan(1_000);
+    expect(body).toContain('waap.xyz');
+    expect(body).toContain('chrome.runtime');
+
+    const head = await worker.fetch(new Request('http://localhost:8787/bridge.js', { method: 'HEAD' }));
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe('application/javascript; charset=utf-8');
+    expect(await head.text()).toBe('');
+  });
+
+  it('answers GET and HEAD for /health and /waap-bridge', async () => {
+    const health = await worker.fetch(new Request('http://localhost:8787/health'));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true, service: 'sui-usdc-worker' });
+
+    const healthHead = await worker.fetch(new Request('http://localhost:8787/health', { method: 'HEAD' }));
+    expect(healthHead.status).toBe(200);
+    expect(await healthHead.text()).toBe('');
+
+    const page = await worker.fetch(new Request('http://localhost:8787/waap-bridge'));
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(await page.text()).toContain('/bridge.js');
+  });
+
+  it('allows chrome-extension and bridge origins for API CORS'
+, () => {
     expect(isAllowedApiOrigin('http://localhost:8787', env)).toBe(true);
     expect(isAllowedApiOrigin('chrome-extension://abcdefghijklmnopabcdefghijklmnop', env)).toBe(true);
     expect(isAllowedApiOrigin('https://evil.example.com', env)).toBe(false);

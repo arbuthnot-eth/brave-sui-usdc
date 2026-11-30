@@ -14,10 +14,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
+  "minify": true,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/waap-bridge", "/health", "/api/*"]
+    "run_worker_first": ["/", "/waap-bridge", "/bridge.js", "/health", "/api/*"]
   },
   "observability": {
     "enabled": true,

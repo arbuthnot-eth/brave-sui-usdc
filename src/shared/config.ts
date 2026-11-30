@@ -85,7 +85,8 @@ export function useWaapStaging(): boolean {
   return envString('VITE_WAAP_STAGING') === 'true';
 }
 
-export const DEFAULT_BRIDGE_URL = 'http://localhost:8787';
+/** Live WaaP bridge on workers.dev. Override with VITE_WAAP_BRIDGE_URL or the popup (e.g. http://localhost:8787). */
+export const DEFAULT_BRIDGE_URL = 'https://sui-usdc-worker.brandon-arbuthnot.workers.dev';
 
 export function getConfiguredBridgeUrl(): string {
   return envString('VITE_WAAP_BRIDGE_URL') ?? DEFAULT_BRIDGE_URL;
