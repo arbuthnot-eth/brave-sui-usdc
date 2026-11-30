@@ -4,6 +4,7 @@ import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../s
 import { extCall } from '../shared/client';
 import { pairBraveSolanaWithIkaDwallet } from '../shared/brave-solana';
 import { displaySuiAlias, isEnsName, type EnsMultichainRecords, type EnsRecordStatus } from '../shared/ens';
+import type { EnsLookupResult } from '../shared/ens-lookup';
 import type { PublicGasIkaTank, TankTopUpQuote } from '../shared/gas-tank';
 import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
@@ -55,6 +56,9 @@ export function App({ mode }: { mode: Mode }) {
   const [tankQuote, setTankQuote] = useState<TankTopUpQuote | null>(null);
   const [tankBusy, setTankBusy] = useState<string | null>(null);
   const [tankBudget, setTankBudget] = useState('50');
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookup, setLookup] = useState<EnsLookupResult | null>(null);
+  const [lookupBusy, setLookupBusy] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const next = await extCall<WalletSession>({ type: 'GET_SESSION' });
@@ -139,6 +143,24 @@ export function App({ mode }: { mode: Mode }) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setTankBusy(null);
+    }
+  };
+
+
+  const runLookup = async (value = lookupInput) => {
+    const address = value.trim();
+    if (!address) return;
+    setError(null);
+    setLookupBusy('Looking up…');
+    try {
+      const result = await extCall<EnsLookupResult>({ type: 'LOOKUP_ADDRESS', address });
+      setLookup(result);
+      if (result.name) setNotice(`Verified ${result.name}${result.primarySolanaAddress ? ' · primary Solana ready' : ''}.`);
+    } catch (err) {
+      setLookup(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLookupBusy(null);
     }
   };
 
@@ -618,6 +640,13 @@ export function App({ mode }: { mode: Mode }) {
               </button>
             ) : null}
           </div>
+          <LookupCard
+            value={lookupInput}
+            onChange={setLookupInput}
+            onLookup={() => void runLookup()}
+            busy={lookupBusy}
+            result={lookup}
+          />
           <div className="card">
             <h2>Private backend</h2>
             <p className="muted">Encrypted Walrus storage, strawman agents with spending limits, and persistent agent memory — all without sharing your root key.</p>
@@ -659,6 +688,13 @@ export function App({ mode }: { mode: Mode }) {
               {busy ?? 'Send USDC'}
             </button>
           </div>
+          <LookupCard
+            value={lookupInput}
+            onChange={setLookupInput}
+            onLookup={() => void runLookup()}
+            busy={lookupBusy}
+            result={lookup}
+          />
           {sendResult ? (
             <div className="success">
               Sent. <a href={sendResult.explorerUrl} target="_blank" rel="noreferrer">View on Suiscan</a>
@@ -711,3 +747,57 @@ export function App({ mode }: { mode: Mode }) {
     </div>
   );
 }
+
+function LookupCard({
+  value,
+  onChange,
+  onLookup,
+  busy,
+  result,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onLookup: () => void;
+  busy: string | null;
+  result: EnsLookupResult | null;
+}) {
+  return (
+    <div className="card lookup-card">
+      <h2>Lookup</h2>
+      <p className="muted">Paste any EVM, Sui, or Solana address — or a .eth / .sui name — to fetch the verified ENS username and its primary Solana address.</p>
+      <div className="field">
+        <label>Address or name</label>
+        <input
+          value={value}
+          placeholder="0x…, Base58 Solana, name.eth, or name.sui"
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') onLookup(); }}
+        />
+      </div>
+      <button className="btn btn-primary btn-full" type="button" disabled={Boolean(busy) || !value.trim()} onClick={() => onLookup()}>
+        {busy ?? 'Look up'}
+      </button>
+      {result ? (
+        <div className="lookup-result">
+          <div className="lookup-name">{result.name || result.suinsName || 'No primary name'}</div>
+          <span className={`nautilus-badge ${result.verified ? '' : 'off'}`}>{result.verified ? 'Verified ENS' : 'Unverified'}</span>
+          {result.attested ? <span className="nautilus-badge">Nautilus attested</span> : null}
+          {result.primarySolanaAddress ? (
+            <div className="lookup-primary">
+              <span>Primary Solana (501)</span>
+              <strong className="mono">{result.primarySolanaAddress}</strong>
+              <button type="button" className="btn btn-secondary btn-full" onClick={() => void copyText(result.primarySolanaAddress!)}>Copy Solana address</button>
+            </div>
+          ) : <p className="muted">No primary Solana address is published yet.</p>}
+          <div className="lookup-rows">
+            {result.suiAddress ? <div className="lookup-row"><span>Sui</span><span className="mono">{shortAddress(result.suiAddress)}</span><button type="button" onClick={() => void copyText(result.suiAddress!)}>Copy</button></div> : null}
+            {result.evmAddress ? <div className="lookup-row"><span>EVM</span><span className="mono">{shortAddress(result.evmAddress)}</span><button type="button" onClick={() => void copyText(result.evmAddress!)}>Copy</button></div> : null}
+            {result.btcAddress ? <div className="lookup-row"><span>BTC</span><span className="mono">{shortAddress(result.btcAddress)}</span><button type="button" onClick={() => void copyText(result.btcAddress!)}>Copy</button></div> : null}
+          </div>
+          {result.walrusBlobId ? <p className="muted mono">Walrus {result.walrusBlobId}</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+

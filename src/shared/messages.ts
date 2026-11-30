@@ -86,6 +86,8 @@ export type ExtRequest =
   | { type: 'TANK_TOPUP_QUOTE'; usdcUnits?: string }
   | { type: 'APPLY_TANK_TOPUP'; usdcUnits?: string }
   | { type: 'LINK_TANK_ALIAS'; kind: 'sui' | 'ens' | 'suins' | 'agent'; id: string; label?: string; spendCapUsdcUnits?: string }
+  | { type: 'LOOKUP_ADDRESS'; address: string; coinType?: number | string; walrus?: boolean }
+  | { type: 'SWARM_FANOUT'; agentCapIds: string[]; tasks: Array<{ type: 'address_lookup' | 'tank_quote' | 'walrus_snapshot_verify'; address?: string; coinType?: number | string; usdcUnits?: string; walrusBlobId?: string }>; pinWalrus?: boolean; owner?: string }
   | { type: 'PROVISION_IKA'; curve?: IkaCurveName }
   | { type: 'OPEN_ONBOARDING' }
   | { type: 'OPEN_SIDEPANEL' }

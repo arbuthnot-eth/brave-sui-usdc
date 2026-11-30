@@ -1,0 +1,7 @@
+[package]
+name = "nautilus_lookup"
+version = "0.0.1"
+edition = "2024"
+
+[addresses]
+nautilus_lookup = "0x0"

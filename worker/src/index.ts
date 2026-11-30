@@ -12,6 +12,9 @@
  *   POST /api/agent/run       — bounded task under AgentCap policy
  *   GET  /api/ens/resolve     — ENS Universal Username (ENSIP-9 / SLIP-44)
  *   GET  /api/ens/reverse     — ENSIP-19 primary name for EVM, Sui (784), or Solana (501)
+ *   GET  /api/ens/lookup      — single-call reverse + forward (primary Solana 501 + multichain)
+ *   POST /api/swarm/lookup    — lookup + optional Walrus snapshot pin
+ *   POST /api/swarm/fanout    — scoped strawman agent swarm fan-out
  *   GET  /api/tank/:owner     — Personal Gas & IKA Tank
  *   POST /api/tank/configure  — set monthly USDC budget and split
  *   POST /api/tank/topup-quote
@@ -25,6 +28,8 @@ import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
 import { EnsHttpError, handleEnsResolve, handleEnsReverse, handleEnsTxParams } from './ens';
+import { handleEnsLookup } from './lookup';
+import { handleSwarmFanout, swarmErrorStatus } from './swarm';
 import {
   applyTankTopUp,
   configureTank,
@@ -143,6 +148,22 @@ export default {
         const address = url.searchParams.get('address') ?? '';
         const coinType = url.searchParams.get('coinType');
         return json(await handleEnsReverse(address, env, fetch, coinType), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        const status = error instanceof EnsHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/ens/lookup') {
+      try {
+        const address = url.searchParams.get('address') ?? url.searchParams.get('name') ?? '';
+        const walrus = url.searchParams.get('walrus') === 'true' || url.searchParams.get('walrus') === '1';
+        const network = (url.searchParams.get('network') === 'mainnet' ? 'mainnet' : 'testnet') as 'mainnet' | 'testnet';
+        return json(await handleEnsLookup(address, env, fetch, {
+          coinType: url.searchParams.get('coinType'),
+          walrus,
+          network,
+        }), 200, origin, env, 'GET, OPTIONS');
       } catch (error) {
         const status = error instanceof EnsHttpError ? error.status : 500;
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
@@ -278,6 +299,30 @@ export default {
       } catch (error) {
         const status = error instanceof AgentPolicyError ? 403 : 400;
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env);
+      }
+    }
+
+    if (request.method === 'POST' && (url.pathname === '/api/swarm/lookup' || url.pathname === '/api/ens/lookup')) {
+      try {
+        const body = (await request.json()) as { address?: string; name?: string; coinType?: number | string; walrus?: boolean; network?: 'mainnet' | 'testnet' };
+        const address = body.address ?? body.name ?? '';
+        return json(await handleEnsLookup(address, env, fetch, {
+          coinType: body.coinType,
+          walrus: body.walrus !== false,
+          network: body.network === 'mainnet' ? 'mainnet' : 'testnet',
+        }), 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        const status = error instanceof EnsHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'POST, OPTIONS');
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/swarm/fanout') {
+      try {
+        const body = (await request.json()) as Parameters<typeof handleSwarmFanout>[0];
+        return json(await handleSwarmFanout(body, env), 200, origin, env, 'POST, OPTIONS');
+      } catch (error) {
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, swarmErrorStatus(error), origin, env, 'POST, OPTIONS');
       }
     }
 

@@ -16,4 +16,6 @@ interface Env {
   VAULT_PACKAGE_LATEST?: string;
   ETH_RPC_URL?: string;
   ENS_UNIVERSAL_RESOLVER?: string;
+  NAUTILUS_ENCLAVE_SECRET_KEY?: string;
+  NAUTILUS_PCR0?: string;
 }

@@ -258,6 +258,41 @@ async function localSession(): Promise<WalletSession> {
 }
 
 
+
+async function handleLookupSwarmRequest(request: ExtRequest): Promise<unknown> {
+  const base = await runtimeBridgeUrl();
+  if (!base) throw new Error('Set the HTTPS Worker URL to look up addresses or run a swarm.');
+  const root = base.replace(/\/+$/, '');
+  if (request.type === 'LOOKUP_ADDRESS') {
+    const url = new URL(`${root}/api/ens/lookup`);
+    url.searchParams.set('address', request.address);
+    if (request.coinType != null) url.searchParams.set('coinType', String(request.coinType));
+    if (request.walrus) url.searchParams.set('walrus', 'true');
+    const res = await fetch(url);
+    const body = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok || body.ok === false) throw new Error(body.error ?? 'Address lookup failed.');
+    return body;
+  }
+  if (request.type === 'SWARM_FANOUT') {
+    const stored = await loadStoredSession();
+    const res = await fetch(`${root}/api/swarm/fanout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        owner: request.owner ?? stored.account?.address,
+        agentCapIds: request.agentCapIds,
+        tasks: request.tasks,
+        pinWalrus: request.pinWalrus,
+        network: stored.network,
+      }),
+    });
+    const body = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok || body.ok === false) throw new Error(body.error ?? 'Swarm fan-out failed.');
+    return body;
+  }
+  throw new Error('Unknown lookup request.');
+}
+
 async function handleTankRequest(request: ExtRequest): Promise<unknown> {
   const base = await runtimeBridgeUrl();
   if (!base) throw new Error('Set the HTTPS Worker URL to manage the Gas & IKA Tank.');
@@ -576,6 +611,9 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       if (!res.ok) throw new Error(res.error);
       return res.data;
     }
+    case 'LOOKUP_ADDRESS':
+    case 'SWARM_FANOUT':
+      return handleLookupSwarmRequest(request);
     case 'GET_GAS_TANK':
     case 'CONFIGURE_GAS_TANK':
     case 'TANK_TOPUP_QUOTE':

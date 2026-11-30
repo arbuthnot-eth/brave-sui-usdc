@@ -240,3 +240,12 @@ button { cursor: pointer; }
 .tank-stat strong { font-size: 14px; font-weight: 650; }
 .tank-aliases { margin: 0 0 10px; padding-left: 18px; font-size: 12px; color: var(--muted); }
 .solana-pair { font-size: 12px; margin: 6px 0 0; }
+
+.lookup-primary { margin: 8px 0 10px; padding: 10px; border-radius: 10px; background: var(--mint-dim); border: 1px solid transparent; }
+.lookup-primary strong { display: block; font-size: 13px; word-break: break-all; }
+.lookup-name { font-size: 16px; font-weight: 650; margin: 4px 0 8px; }
+.nautilus-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 8px; border-radius: 999px; background: var(--mint-dim); color: var(--mint); margin-right: 6px; }
+.nautilus-badge.off { background: var(--bg-elev); color: var(--muted); }
+.lookup-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.lookup-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; }
+.lookup-row button { flex: 0 0 auto; }

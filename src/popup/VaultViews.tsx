@@ -32,6 +32,7 @@ import {
   saveVaultState,
 } from '../shared/vault-store';
 import { parseUsdc } from '../shared/usdc';
+import type { SwarmResult } from '../shared/swarm';
 
 function shortId(value: string): string {
   if (value.length <= 18) return value;
@@ -242,6 +243,8 @@ export function AgentsPanel({
   const [label, setLabel] = useState('Personal runner');
   const [usdcCap, setUsdcCap] = useState('0');
   const [days, setDays] = useState('7');
+  const [swarmInput, setSwarmInput] = useState('');
+  const [swarm, setSwarm] = useState<SwarmResult | null>(null);
   const [flags, setFlags] = useState<Partial<Record<ScopeName, boolean>>>({
     READ_MEMORY: true,
     APPEND_MEMORY: true,
@@ -325,6 +328,49 @@ export function AgentsPanel({
     }
   };
 
+
+  const runSwarm = async () => {
+    const address = swarmInput.trim();
+    if (!address) {
+      onError('Paste an address for the swarm to look up.');
+      return;
+    }
+    const active = (vault?.agents ?? []).filter((row) => !row.revoked);
+    if (active.length === 0) {
+      onError('Create a strawman agent first.');
+      return;
+    }
+    setBusy('Running swarm…');
+    onError(null);
+    try {
+      const res = await fetch(`${workerOrigin(bridgeUrl)}/api/swarm/fanout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          owner,
+          agentCapIds: active.map((row) => row.agentCapId),
+          pinWalrus: active.some((row) => (row.scopes & WRITE_STORAGE) !== 0),
+          network,
+          tasks: [
+            { type: 'address_lookup', address },
+            { type: 'tank_quote', usdcUnits: '1000000' },
+          ],
+        }),
+      });
+      const body = await res.json() as SwarmResult & { error?: string };
+      if (!res.ok || body.ok === false) {
+        throw new Error(body.error || 'Swarm fan-out failed.');
+      }
+      setSwarm(body);
+      const blob = body.walrusBlobId ? ` Walrus ${body.walrusBlobId}` : '';
+      onNotice(`Swarm finished: ${body.succeeded} ok, ${body.failed} failed.${blob}`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <>
       <div className="card">
@@ -373,6 +419,25 @@ export function AgentsPanel({
             ) : null}
           </div>
         ))}
+      </div>
+
+      <div className="card">
+        <h2>Swarm</h2>
+        <p className="muted">Fan out an address lookup and a tank quote across your scoped strawman agents. Results can be pinned to Walrus and, when a Nautilus enclave key is configured, attested.</p>
+        <div className="field">
+          <label>Address for value lookup</label>
+          <input value={swarmInput} placeholder="0xd8dA… or a Solana pubkey" onChange={(e) => setSwarmInput(e.target.value)} />
+        </div>
+        <button className="btn btn-primary btn-full" type="button" disabled={Boolean(busy)} onClick={() => void runSwarm()}>
+          {busy ?? 'Run lookup swarm'}
+        </button>
+        {swarm ? (
+          <div className="lookup-result">
+            <span className={`nautilus-badge ${swarm.attested ? '' : 'off'}`}>{swarm.attested ? 'Nautilus attested' : 'No TEE attestation'}</span>
+            {swarm.walrusBlobId ? <p className="muted mono">Walrus {swarm.walrusBlobId}</p> : null}
+            <p className="muted">{swarm.succeeded} succeeded · {swarm.failed} failed</p>
+          </div>
+        ) : null}
       </div>
     </>
   );

@@ -402,6 +402,37 @@ export function buildRevokeGasTankAllowanceTx(input: {
 
 export { inspectMoveCalls };
 
+
+/** Charge only the monthly / per-alias USDC quota (no SUI or IKA drawdown). Used for swarm read/value tasks. */
+export function chargeMonthlyQuota(tank: GasIkaTank, spender: string, usdcCost: bigint, now = Date.now()): GasIkaTank {
+  const current = rolloverMonth(tank, now);
+  if (!isTankSpender(current, spender)) {
+    throw new Error('Spender is not the tank owner or a linked alias/agent.');
+  }
+  if (usdcCost <= 0n) throw new Error('Quota charge must be positive.');
+  if (usdcCost > remainingMonthlyBudget(current)) {
+    throw new Error('Monthly Gas & IKA Tank budget exceeded.');
+  }
+  const alias = findAlias(current, spender);
+  if (alias) {
+    const cap = parseUnits(alias.spendCapUsdcUnits);
+    const spent = parseUnits(alias.spentUsdcUnits);
+    if (cap > 0n && spent + usdcCost > cap) {
+      throw new Error('Per-alias Gas & IKA Tank spend cap exceeded.');
+    }
+  }
+  current.spentThisMonthUsdcUnits = (parseUnits(current.spentThisMonthUsdcUnits) + usdcCost).toString();
+  if (alias) {
+    current.aliases = current.aliases.map((item) =>
+      item.id === alias.id && item.kind === alias.kind
+        ? { ...item, spentUsdcUnits: (parseUnits(item.spentUsdcUnits) + usdcCost).toString() }
+        : item,
+    );
+  }
+  current.updatedAt = now;
+  return current;
+}
+
 export function tankKvKey(owner: string): string {
   return `tank:${normalizeSuiAddress(owner)}`;
 }

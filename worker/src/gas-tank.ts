@@ -5,6 +5,7 @@
  */
 import {
   createGasIkaTank,
+  chargeMonthlyQuota,
   creditTopUp,
   debitTank,
   linkAliasToTank,
@@ -260,6 +261,34 @@ function isOwner(tank: GasIkaTank, spender: string): boolean {
     return normalizeSuiAddress(spender) === tank.ownerSuiAddress;
   } catch {
     return false;
+  }
+}
+
+
+export async function chargeTankMonthlyQuota(
+  input: { sender: string; owner?: string; agentCapId?: string; usdcCostUnits: bigint },
+  env?: TankStoreEnv,
+  now = Date.now(),
+): Promise<PublicGasIkaTank | null> {
+  const spender = (input.agentCapId ?? input.sender).trim();
+  const owner = await resolveTankOwner(spender, env, input.owner)
+    ?? await resolveTankOwner(input.sender, env);
+  if (!owner) return null;
+  const tank = await loadTank(owner, env);
+  if (!tank) return null;
+  const who = (() => {
+    try {
+      return normalizeSuiAddress(spender) === tank.ownerSuiAddress ? tank.ownerSuiAddress : spender;
+    } catch {
+      return spender;
+    }
+  })();
+  try {
+    const next = chargeMonthlyQuota(tank, who, input.usdcCostUnits, now);
+    await saveTank(next, env);
+    return publicTank(next);
+  } catch (error) {
+    throw new TankHttpError(error instanceof Error ? error.message : String(error), 403);
   }
 }
 
