@@ -1,3 +1,4 @@
+import type { AuthMethod } from './auth';
 import type { SuiNetwork } from './config';
 
 export const OFFSCREEN_URL = 'pages/offscreen.html';
@@ -10,6 +11,10 @@ export interface SessionAccount {
   address: string;
   label?: string;
   accounts?: string[];
+  authMethod?: AuthMethod;
+  passkeyPublicKeyB64?: string;
+  passkeyCredentialIdB64?: string;
+  walletName?: string;
 }
 
 export interface IkaStatus {
@@ -36,6 +41,7 @@ export interface WalletSession {
   waapReady: boolean;
   bridgeUrl?: string;
   bridgeConnected?: boolean;
+  authMethod?: AuthMethod;
 }
 
 export interface SendResult {
@@ -50,6 +56,8 @@ export type ExtRequest =
   | { type: 'GET_SESSION' }
   | { type: 'SET_NETWORK'; network: SuiNetwork }
   | { type: 'CONNECT_WAAP' }
+  | { type: 'CONNECT_PASSKEY'; action?: 'create' | 'signin' }
+  | { type: 'CONNECT_BRAVE_WALLET' }
   | { type: 'DISCONNECT' }
   | { type: 'REFRESH_BALANCE' }
   | { type: 'RESOLVE_SUINS'; name: string }

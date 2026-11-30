@@ -92,6 +92,13 @@ button { cursor: pointer; }
   font-size: 12px; font-weight: 600;
 }
 .badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--mint); display: inline-block; }
+.badge-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.badge-row .badge { margin-top: 0; }
+.auth-badge { background: rgba(75, 155, 255, 0.16); color: var(--usdc-2); }
+.auth-badge[data-method="passkey"] { background: var(--mint-dim); color: var(--mint); }
+.auth-badge[data-method="brave-wallet"] { background: rgba(75, 155, 255, 0.16); color: var(--usdc-2); }
+.auth-badge[data-method="waap"] { background: rgba(255,255,255,0.06); color: var(--text); }
+
 
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0 18px; }
 .btn {

@@ -1,4 +1,7 @@
+import { normalizeAuthMethod, publicAuthRecord } from '../shared/auth';
 import { getBridgeUrl, getDefaultNetwork, useWaapStaging, type SuiNetwork } from '../shared/config';
+import { base64ToBytes, bytesToBase64 } from '../shared/encoding';
+import { executeSignedTransaction } from '../shared/execute';
 import {
   OFFSCREEN_URL,
   ONBOARDING_PATH,
@@ -140,13 +143,13 @@ function sendToOffscreen(request: ExtRequest, timeoutMs = 180_000): Promise<ExtR
 function sendToBridge(message: Record<string, unknown>, timeoutMs = 180_000): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (!bridgePort) {
-      reject(new Error('The WaaP bridge tab is not connected. Sign in again.'));
+      reject(new Error('The auth bridge tab is not connected. Sign in again.'));
       return;
     }
     const requestId = crypto.randomUUID();
     const timer = setTimeout(() => {
       pendingBridge.delete(requestId);
-      reject(new Error('The WaaP bridge request timed out. Check the HTTPS tab and try again.'));
+      reject(new Error('The auth bridge request timed out. Check the HTTPS tab and try again.'));
     }, timeoutMs);
     pendingBridge.set(requestId, {
       resolve: (value) => {
@@ -173,19 +176,36 @@ async function openOnboarding(query = ''): Promise<void> {
   await chrome.tabs.create({ url, active: true });
 }
 
-async function openBridgeTab(action: string): Promise<void> {
+async function openBridgeTab(action: string, extras: Record<string, string | undefined> = {}): Promise<void> {
   const base = await runtimeBridgeUrl();
-  if (!base) throw new Error('No WaaP bridge URL is configured.');
+  if (!base) throw new Error('No auth bridge URL is configured.');
   const state = generateBridgeState();
-  const stored: StoredBridgeState = { state, createdAt: Date.now() };
-  await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: stored });
+  const nonce: StoredBridgeState = { state, createdAt: Date.now() };
+  await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: nonce });
   const extId = chrome.runtime.id;
   if (!isValidExtensionId(extId)) {
     // Brave still uses a 32-char id; don't block unpacked-dev IDs that may differ.
     console.warn('[sui-usdc] unexpected extension id shape', extId);
   }
-  const staging = useWaapStaging() ? '&staging=true' : '';
-  const href = `${base}/waap-bridge?extId=${encodeURIComponent(extId)}&state=${encodeURIComponent(state)}&action=${encodeURIComponent(action)}${staging}`;
+  const session = await loadStoredSession();
+  const query = new URLSearchParams({
+    extId,
+    state,
+    action,
+    network: session.network ?? getDefaultNetwork(),
+  });
+  if (useWaapStaging()) query.set('staging', 'true');
+  const method = extras.method ?? session.authMethod ?? session.account?.authMethod;
+  if (method) query.set('method', method);
+  const pub = extras.passkeyPublicKeyB64 ?? session.account?.passkeyPublicKeyB64;
+  if (pub) query.set('passkeyPublicKeyB64', pub);
+  const cred = extras.passkeyCredentialIdB64 ?? session.account?.passkeyCredentialIdB64;
+  if (cred) query.set('passkeyCredentialIdB64', cred);
+  for (const [key, value] of Object.entries(extras)) {
+    if (value && !query.has(key)) query.set(key, value);
+  }
+  const path = action === 'waap' ? 'waap-bridge' : 'auth-bridge';
+  const href = `${base.replace(/\/$/, '')}/${path}?${query.toString()}`;
   const pattern = `${base.replace(/\/$/, '')}/*`;
   const existing = await chrome.tabs.query({ url: pattern });
   if (existing[0]?.id) {
@@ -200,7 +220,7 @@ function waitForHello(timeoutMs = 180_000): Promise<{ address: string; label?: s
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       if (helloWaiter?.reject === reject) helloWaiter = null;
-      reject(new Error('Timed out waiting for WaaP on the HTTPS bridge tab.'));
+      reject(new Error('Timed out waiting for sign-in on the HTTPS bridge tab.'));
     }, timeoutMs);
     helloWaiter = {
       resolve: (accounts) => {
@@ -239,6 +259,10 @@ async function localSession(): Promise<WalletSession> {
 async function handleBridgeHello(port: chrome.runtime.Port, message: {
   state?: string;
   accounts?: { address: string; label?: string }[];
+  authMethod?: string;
+  passkeyPublicKeyB64?: string;
+  passkeyCredentialIdB64?: string;
+  walletName?: string;
 }): Promise<void> {
   const extras = await extraOrigins();
   const origin = port.sender?.origin ?? port.sender?.url;
@@ -250,13 +274,20 @@ async function handleBridgeHello(port: chrome.runtime.Port, message: {
   await chrome.storage.local.set({ [BRIDGE_STATE_KEY]: consumeBridgeState(stored!) });
   const accounts = message.accounts ?? [];
   const primary = accounts[0];
-  if (!primary?.address) throw new Error('The WaaP bridge did not return a Sui account.');
+  if (!primary?.address) throw new Error('The auth bridge did not return a Sui account.');
+  const authMethod = normalizeAuthMethod(message.authMethod, 'waap') ?? 'waap';
+  const account = publicAuthRecord({
+    authMethod,
+    address: primary.address,
+    label: primary.label,
+    accounts: accounts.map((a) => a.address),
+    passkeyPublicKeyB64: message.passkeyPublicKeyB64,
+    passkeyCredentialIdB64: message.passkeyCredentialIdB64,
+    walletName: message.walletName,
+  });
   await saveStoredSession({
-    account: {
-      address: primary.address,
-      label: primary.label,
-      accounts: accounts.map((a) => a.address),
-    },
+    account,
+    authMethod,
     connectedAt: Date.now(),
   });
   bridgePort = port;
@@ -264,7 +295,7 @@ async function handleBridgeHello(port: chrome.runtime.Port, message: {
 }
 
 chrome.runtime.onConnectExternal.addListener((port) => {
-  if (port.name !== 'waap-bridge') {
+  if (port.name !== 'waap-bridge' && port.name !== 'auth-bridge') {
     port.disconnect();
     return;
   }
@@ -279,6 +310,10 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     type?: string;
     state?: string;
     accounts?: { address: string; label?: string }[];
+    authMethod?: string;
+    passkeyPublicKeyB64?: string;
+    passkeyCredentialIdB64?: string;
+    walletName?: string;
     requestId?: string;
     ok?: boolean;
     data?: unknown;
@@ -286,11 +321,11 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   }) => {
     void (async () => {
       try {
-        if (message.type === 'WAAP_BRIDGE_HELLO') {
+        if (message.type === 'WAAP_BRIDGE_HELLO' || message.type === 'AUTH_BRIDGE_HELLO') {
           await handleBridgeHello(port, message);
           return;
         }
-        if (message.type === 'WAAP_BRIDGE_RESULT' && message.requestId) {
+        if ((message.type === 'WAAP_BRIDGE_RESULT' || message.type === 'AUTH_BRIDGE_RESULT') && message.requestId) {
           const waiter = pendingBridge.get(message.requestId);
           if (!waiter) return;
           pendingBridge.delete(message.requestId);
@@ -309,11 +344,33 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   port.onDisconnect.addListener(() => {
     if (bridgePort === port) bridgePort = null;
     for (const [id, waiter] of pendingBridge) {
-      waiter.reject(new Error('The WaaP bridge tab closed. Open Sui USDC and sign in again.'));
+      waiter.reject(new Error('The auth bridge tab closed. Open Sui USDC and sign in again.'));
       pendingBridge.delete(id);
     }
   });
 });
+
+
+async function signOnBridge(bytes: Uint8Array): Promise<{ signature: string; bytes?: string }> {
+  const result = (await sendToBridge({ type: 'SIGN_TRANSACTION', txBytesB64: bytesToBase64(bytes) })) as { signature?: string; bytes?: string };
+  if (!result.signature) throw new Error('The auth bridge did not return a transaction signature.');
+  return { signature: result.signature, bytes: result.bytes };
+}
+
+async function signAndExecuteOnBridge(bytes: Uint8Array, network: SuiNetwork): Promise<{ digest: string; signature?: string }> {
+  const result = (await sendToBridge({ type: 'SIGN_AND_EXECUTE', txBytesB64: bytesToBase64(bytes) })) as {
+    digest?: string;
+    signature?: string;
+    bytes?: string;
+  };
+  if (result.digest) return { digest: result.digest, signature: result.signature };
+  if (result.signature) {
+    const transaction = result.bytes ? base64ToBytes(result.bytes) : bytes;
+    const executed = await executeSignedTransaction({ network, transaction, signatures: [result.signature] });
+    return { digest: executed.digest, signature: result.signature };
+  }
+  throw new Error('The auth bridge did not return a signature or digest.');
+}
 
 async function withWaap<T>(run: () => Promise<T>, action: string): Promise<T> {
   const bridge = await runtimeBridgeUrl();
@@ -367,12 +424,22 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
       if (!res.ok) throw new Error(res.error);
       return res.data;
     }
+    case 'CONNECT_PASSKEY':
+    case 'CONNECT_BRAVE_WALLET':
     case 'CONNECT_WAAP': {
       if (await runtimeBridgeUrl()) {
         await closeOffscreen();
-        await openBridgeTab('login');
+        const action = request.type === 'CONNECT_PASSKEY'
+          ? (request.action === 'create' ? 'passkey-create' : request.action === 'signin' ? 'passkey-signin' : 'passkey')
+          : request.type === 'CONNECT_BRAVE_WALLET'
+            ? 'wallet'
+            : 'waap';
+        await openBridgeTab(action);
         await waitForHello();
         return localSession();
+      }
+      if (request.type !== 'CONNECT_WAAP') {
+        throw new Error('Set the HTTPS bridge URL (the deployed Worker) so Brave can create a passkey or connect a wallet.');
       }
       await openOnboarding('?connect=1');
       return localSession();
@@ -410,19 +477,14 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
           const senderAddr = stored.account?.address;
           if (!senderAddr) throw new Error('Sign in before sending USDC.');
           const { sendUsdc } = await import('../shared/wallet-ops');
+          const network = stored.network ?? getDefaultNetwork();
           return withWaap(() => sendUsdc({
-            network: stored.network ?? getDefaultNetwork(),
+            network,
             sender: senderAddr,
             recipientInput: request.recipient,
             amount: request.amount,
-            signAndExecute: async (bytes) => {
-              const result = (await sendToBridge({ type: 'SIGN_AND_EXECUTE', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { digest: string };
-              return result;
-            },
-            signTransaction: async (bytes) => {
-              const result = (await sendToBridge({ type: 'SIGN_TRANSACTION', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { signature: string };
-              return result;
-            },
+            signAndExecute: async (bytes) => signAndExecuteOnBridge(bytes, network),
+            signTransaction: async (bytes) => signOnBridge(bytes),
           }), 'sign');
         }
         if (request.type === 'PROVISION_IKA') {
@@ -430,11 +492,12 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
           const address = stored.account?.address;
           if (!address) throw new Error('Sign in first.');
           const { provisionDWallet, curveFromName } = await import('../shared/ika');
-          const ika = await withWaap(() => provisionDWallet(address, stored.network ?? getDefaultNetwork(), {
+          const network = stored.network ?? getDefaultNetwork();
+          const ika = await withWaap(() => provisionDWallet(address, network, {
             requestedCurve: curveFromName(request.curve ?? 'secp256k1'),
-            signTransaction: async (bytes) => (await sendToBridge({ type: 'SIGN_TRANSACTION', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { signature: string },
-            signAndExecuteTransaction: async (bytes) => (await sendToBridge({ type: 'SIGN_AND_EXECUTE', txBytesB64: btoa(String.fromCharCode(...bytes)) })) as { digest: string },
-            signPersonalMessage: async (message) => (await sendToBridge({ type: 'SIGN_PERSONAL_MESSAGE', messageB64: btoa(String.fromCharCode(...message)) })) as { signature: string },
+            signTransaction: async (bytes) => signOnBridge(bytes),
+            signAndExecuteTransaction: async (bytes) => signAndExecuteOnBridge(bytes, network),
+            signPersonalMessage: async (message) => (await sendToBridge({ type: 'SIGN_PERSONAL_MESSAGE', messageB64: bytesToBase64(message) })) as { signature: string },
           }), 'sign');
           await saveStoredSession({ ika });
           return ika;

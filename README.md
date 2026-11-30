@@ -67,6 +67,10 @@ There is **no WaaP app ID**. Passki also uses none — only `initWaaPSui({ useSt
 
 Ika network config comes from `getNetworkConfig('mainnet' \| 'testnet')` in `@ika.xyz/sdk`. No extra Ika API key is required.
 
+## Sign-in
+
+The popup's primary CTA is **Continue with Passkey**. That opens the HTTPS Worker bridge at `https://sui-usdc-worker.brandon-arbuthnot.workers.dev` (`/auth-bridge` or `/waap-bridge`) and uses Sui native WebAuthn secp256r1 passkeys (`@mysten/sui/keypairs/passkey`, `rpId = location.hostname`). The private key never leaves Brave / the OS authenticator. **Connect Brave Wallet** uses Wallet Standard on that same HTTPS page. **Continue with WaaP** remains as a third option (started only after a click — auto-starting WaaP on page load is what previously hit `Wallet ping timed out.`).
+
 ## Load unpacked in Brave
 
 1. Build as above (`npm run build`).

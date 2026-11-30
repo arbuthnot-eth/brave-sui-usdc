@@ -95,7 +95,14 @@ describe('worker HTTP endpoints', () => {
     const page = await worker.fetch(new Request('http://localhost:8787/waap-bridge'));
     expect(page.status).toBe(200);
     expect(page.headers.get('content-type')).toContain('text/html');
-    expect(await page.text()).toContain('/bridge.js');
+    const html = await page.text();
+    expect(html).toContain('/bridge.js');
+    expect(html).toContain('Create Passkey');
+
+    const auth = await worker.fetch(new Request('http://localhost:8787/auth-bridge'));
+    expect(auth.status).toBe(200);
+    expect(auth.headers.get('content-type')).toContain('text/html');
+    expect(await auth.text()).toContain('Connect Brave Wallet');
   });
 
   it('allows chrome-extension and bridge origins for API CORS'

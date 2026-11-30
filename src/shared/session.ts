@@ -1,3 +1,4 @@
+import type { AuthMethod } from './auth';
 import type { SuiNetwork } from './config';
 import { getDefaultNetwork } from './config';
 import type { IkaStatus, SessionAccount, WalletSession } from './messages';
@@ -10,6 +11,7 @@ export interface StoredSession {
   network?: SuiNetwork;
   ika?: IkaStatus;
   connectedAt?: number;
+  authMethod?: AuthMethod;
 }
 
 export async function loadStoredSession(): Promise<StoredSession> {
@@ -46,6 +48,7 @@ export function toWalletSession(
   extras: { waapReady: boolean; usdcBalanceUnits?: bigint },
 ): WalletSession {
   const units = extras.usdcBalanceUnits;
+  const authMethod = stored.authMethod ?? stored.account?.authMethod;
   return {
     connected: Boolean(stored.account?.address),
     account: stored.account,
@@ -54,5 +57,6 @@ export function toWalletSession(
     usdcBalanceUnits: units !== undefined ? units.toString() : undefined,
     ika: stored.ika,
     waapReady: extras.waapReady,
+    authMethod,
   };
 }

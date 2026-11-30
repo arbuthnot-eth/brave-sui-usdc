@@ -1,11 +1,11 @@
-/** Minimal HTTPS WaaP bridge page. The JS bundle is at /bridge.js. */
+/** HTTPS auth bridge page. The JS bundle is at /bridge.js. */
 export function bridgePageHtml(): string {
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sui USDC — WaaP sign-in</title>
+    <title>Sui USDC — Sign in</title>
     <style>
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
@@ -27,16 +27,35 @@ export function bridgePageHtml(): string {
       }
       h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.03em; }
       p { color: #8d95a8; line-height: 1.5; font-size: 14px; }
+      #blurb { margin: 0 0 18px; }
+      .actions { display: grid; gap: 10px; }
+      button {
+        font: inherit; cursor: pointer; border: 0; border-radius: 16px;
+        padding: 13px 14px; font-weight: 650; color: #f6f7fb;
+      }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+      .btn-primary { background: linear-gradient(180deg, #3d8ee0, #2775ca); color: white; }
+      .btn-secondary { background: #101826; color: #f6f7fb; border: 1px solid rgba(255,255,255,0.08); }
+      .hint { margin: 0; font-size: 12px; color: #8d95a8; }
       .status { margin-top: 18px; font-size: 14px; }
       .ok { color: #3ee0b0; }
       .err { color: #ff6b7a; }
+      #wallet-status { margin: 0; font-size: 12px; }
     </style>
   </head>
   <body>
     <div class="card">
       <h1>Sui USDC</h1>
-      <p>Sign in with WaaP on this HTTPS page. Keys stay in the official WaaP iframe — this tab only relays your Sui address and signatures back to the Brave extension.</p>
-      <div id="status" class="status">Starting WaaP…</div>
+      <p id="blurb">Sign in on this HTTPS page. Passkeys stay in Brave / your device authenticator — this tab never sees a private key or seed phrase.</p>
+      <div id="chooser" class="actions" hidden>
+        <button type="button" class="btn-primary" id="btn-passkey-create">Create Passkey</button>
+        <button type="button" class="btn-secondary" id="btn-passkey-signin">Sign in with existing Passkey</button>
+        <p class="hint">Biometric sign-in in Brave — no seed phrase, no cookies.</p>
+        <button type="button" class="btn-secondary" id="btn-wallet">Connect Brave Wallet</button>
+        <p id="wallet-status" class="hint"></p>
+        <button type="button" class="btn-secondary" id="btn-waap">Continue with WaaP</button>
+      </div>
+      <div id="status" class="status">Loading…</div>
     </div>
     <script type="module" src="/bridge.js"></script>
   </body>

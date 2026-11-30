@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { authMethodLabel, sessionAuthMethod } from '../shared/auth';
 import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../shared/config';
 import { extCall } from '../shared/client';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
@@ -52,19 +53,23 @@ export function App({ mode }: { mode: Mode }) {
   const network: SuiNetwork = session?.network ?? getDefaultNetwork();
   const gasless = network === 'mainnet';
 
-  const connect = async () => {
+  const connectWith = async (
+    type: 'CONNECT_PASSKEY' | 'CONNECT_BRAVE_WALLET' | 'CONNECT_WAAP',
+    pending: string,
+    success: string,
+  ) => {
     setError(null);
-    setBusy('Opening the HTTPS WaaP bridge…');
+    setBusy(pending);
     try {
       if (bridgeUrl.trim()) {
         await extCall({ type: 'SET_BRIDGE_URL', url: bridgeUrl.trim() });
       }
-      const next = await extCall<WalletSession>({ type: 'CONNECT_WAAP' });
+      const next = await extCall<WalletSession>({ type });
       setSession(next);
       if (next.connected) {
-        setNotice('Signed in. Keys stay in WaaP — this extension never sees a seed phrase.');
+        setNotice(success);
       } else {
-        setNotice('Complete sign-in in the HTTPS WaaP tab, then come back here.');
+        setNotice('Complete sign-in in the HTTPS tab, then come back here.');
       }
       await refresh();
     } catch (err) {
@@ -175,23 +180,42 @@ export function App({ mode }: { mode: Mode }) {
         </div>
         <div className="hero">
           <h1>Send USDC with no network fee.</h1>
-          <p>Sign in with the social account you already use. No seed phrases. Keys stay inside WaaP’s MPC boundary.</p>
+          <p>Biometric sign-in in Brave — no seed phrase, no cookies. Keys stay in your passkey, Brave Wallet, or WaaP.</p>
         </div>
         <div className="card">
           <div className="field">
-            <label>WaaP bridge URL (Cloudflare Worker or cloudflared)</label>
+            <label>Auth bridge URL (Cloudflare Worker or local wrangler)</label>
             <input
               value={bridgeUrl}
-              placeholder="http://localhost:8787"
+              placeholder="https://sui-usdc-worker.brandon-arbuthnot.workers.dev"
               onChange={(e) => setBridgeUrl(e.target.value)}
             />
-            <span className="muted">WaaP cannot log in from chrome-extension://. This HTTPS page is required.</span>
+            <span className="muted">Passkeys and Wallet Standard need this HTTPS origin. Use http://localhost:8787 for local wrangler.</span>
           </div>
         </div>
         <div className="socials">
-          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void connect()}>
+          <button
+            className="btn btn-primary"
+            disabled={Boolean(busy)}
+            onClick={() => void connectWith('CONNECT_PASSKEY', 'Opening the HTTPS passkey bridge…', 'Signed in with a Brave passkey. The private key never leaves the authenticator.')}
+          >
             {busy ? <span className="spinner" /> : null}
-            {busy ?? 'Continue with WaaP'}
+            {busy ?? 'Continue with Passkey'}
+          </button>
+          <span className="muted" style={{ textAlign: 'center' }}>Biometric sign-in in Brave — no seed phrase, no cookies</span>
+          <button
+            className="btn btn-secondary"
+            disabled={Boolean(busy)}
+            onClick={() => void connectWith('CONNECT_BRAVE_WALLET', 'Looking for Brave Wallet and other Sui wallets…', 'Connected a Sui wallet. Approve sends in that wallet when prompted.')}
+          >
+            Connect Brave Wallet
+          </button>
+          <button
+            className="btn btn-secondary"
+            disabled={Boolean(busy)}
+            onClick={() => void connectWith('CONNECT_WAAP', 'Opening the HTTPS WaaP bridge…', 'Signed in with WaaP. Keys stay in the official WaaP iframe — this extension never sees a seed phrase.')}
+          >
+            Continue with WaaP
           </button>
         </div>
         <div className="card">
@@ -243,9 +267,14 @@ export function App({ mode }: { mode: Mode }) {
               <span>{shortAddress(session!.account!.address)}</span>
               <button type="button" onClick={() => void copyText(session!.account!.address)}>Copy</button>
             </div>
-            <div className="badge">
-              <i />
-              {gasless ? 'No network fee' : 'Testnet — sponsor fallback available'}
+            <div className="badge-row">
+              <div className="badge">
+                <i />
+                {gasless ? 'No network fee' : 'Testnet — sponsor fallback available'}
+              </div>
+              <div className="badge auth-badge" data-method={sessionAuthMethod(session)}>
+                {authMethodLabel(sessionAuthMethod(session))}
+              </div>
             </div>
           </div>
           <div className="actions">
@@ -255,7 +284,7 @@ export function App({ mode }: { mode: Mode }) {
           <div className="card">
             <h2>Ika dWallets</h2>
             <p className="muted">
-              Multi-chain addresses under your Sui account. USDC on Sui is still signed by WaaP; Ika keeps BTC, ETH, and SOL ready.
+              Multi-chain addresses under your Sui account. USDC on Sui is signed by your passkey, Brave Wallet, or WaaP; Ika keeps BTC, ETH, and SOL ready.
             </p>
             {ika?.btcAddress ? (
               <div className="chain-row"><span>Bitcoin</span><span className="mono">{shortAddress(ika.btcAddress)}</span></div>
@@ -280,11 +309,11 @@ export function App({ mode }: { mode: Mode }) {
           </div>
           <div className="card">
             <h2>Private backend</h2>
-            <p className="muted">Encrypted Walrus storage, strawman agents with spending limits, and persistent agent memory — all without sharing your WaaP key.</p>
+            <p className="muted">Encrypted Walrus storage, strawman agents with spending limits, and persistent agent memory — all without sharing your root key.</p>
             <button className="btn btn-secondary btn-full" onClick={() => setView('vault')}>Open vault</button>
           </div>
           <div className="footer">
-            <span>Signed in with WaaP</span>
+            <span>Signed in with {authMethodLabel(sessionAuthMethod(session))}</span>
             <button className="ghost" type="button" onClick={() => void disconnect()}>Sign out</button>
           </div>
         </>

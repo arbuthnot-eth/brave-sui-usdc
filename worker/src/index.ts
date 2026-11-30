@@ -1,7 +1,7 @@
 /**
  * Cloudflare Worker for the Sui USDC Brave extension.
  *
- *   GET  /  or  /waap-bridge  — HTTPS page that runs initWaaPSui
+ *   GET  /  or  /waap-bridge or /auth-bridge — HTTPS sign-in (passkey, Brave Wallet, WaaP)
  *   GET  /bridge.js           — embedded WaaP bridge module (no ASSETS binding required)
  *   GET  /health              — liveness
  *   POST /api/sponsor         — locked-down sponsored-tx gas station
@@ -35,6 +35,7 @@ const PAGE_HEADERS = {
     "object-src 'none'",
     "base-uri 'self'",
   ].join('; '),
+  'permissions-policy': 'publickey-credentials-get=(self), publickey-credentials-create=(self)',
 };
 
 function extraOrigins(env: Env): string[] {
@@ -98,7 +99,7 @@ export default {
       return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers });
     }
 
-    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/waap-bridge')) {
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/' || url.pathname === '/waap-bridge' || url.pathname === '/auth-bridge')) {
       return new Response(request.method === 'HEAD' ? null : bridgePageHtml(), { status: 200, headers: PAGE_HEADERS });
     }
 
