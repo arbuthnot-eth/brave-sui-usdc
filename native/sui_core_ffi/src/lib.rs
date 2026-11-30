@@ -126,8 +126,7 @@ fn u64_decimal(mut value: u64) -> ([u8; 20], usize) {
     // u64::MAX has 20 decimal digits.
     let mut rev = [0u8; 20];
     let mut n = 0usize;
-    loop {
-        let Some(slot) = rev.get_mut(n) else { break };
+    while let Some(slot) = rev.get_mut(n) {
         // `value % 10` is always < 10, so the cast and add cannot overflow.
         *slot = b'0' | (value % 10) as u8;
         n = n.saturating_add(1);
