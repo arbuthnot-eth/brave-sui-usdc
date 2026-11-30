@@ -3,20 +3,13 @@
 [![CI](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml/badge.svg)](https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Browser-native privacy and wallet-firewall shields for autonomous AI agents.
+**Brave Shield Agents** is a browser-native wallet firewall and a zero-fee Sui USDC edge plane for human-approved AI agents. Humans keep the keys. Transfers are never auto-signed.
 
-A flagship open-source stack for **Circle USDC on Sui** — a Brave Manifest V3 wallet, a personal private backend on Walrus + Seal, and **Atlas**, the Cloudflare Edge Plane that hosts the live **Brave Shield Agents** sandbox. Humans keep the keys. Agents act only inside a budget you already signed. USDC transfers are never auto-signed.
+1. **Native C++20/Rust Wallet Firewall** ([`native/ens_multichain_cpp/`](native/ens_multichain_cpp/), [`native/sui_core_ffi/`](native/sui_core_ffi/)) — homoglyph, mixed-script, and address-poisoning checks written to land in `brave-core`.
+2. **Zero-Fee Sui USDC & Passkey Wallet** ([`src/`](src/), [`move/personal_vault`](move/personal_vault)) — a Brave MV3 wallet with protocol-level gasless Circle USDC and passkey, Brave Wallet, or WaaP sign-in.
+3. **Cloudflare Edge Policy Plane** ([`worker/`](worker/)) — Atlas at [`https://atlas.imbibed.workers.dev`](https://atlas.imbibed.workers.dev): SQLite Durable Objects, Workers AI, nine MCP tools, and Prometheus / SLO telemetry.
 
-- **Web3 — Human-Controlled Core** (`passki` & Brave Wallet): passkeys, Brave Wallet / Brave Solana, WaaP, protocol-level zero-fee Sui USDC, ENSIP-9/19 multichain usernames, Ika dWallets, and `native/` C++20 + Rust FFI written to land in `brave-core`.
-- **Web4 — Autonomous Agentic Layer**: Lastbook-style local-first AI, **Atlas** (Cloudflare Workers + SQLite Durable Objects + Alarms + Workers AI Gemma), Sui `AgentCap` + `sui::allowance`, Personal Gas & IKA Tank, Walrus + Seal + Nautilus TEE verification, and **x402 zero-fee Sui USDC (iUSD rails) agentic payments**.
-
-Humans keep the keys. Scoped strawman agents act inside a budget you already signed.
-
-**Brave Wallet Core engineering brief:** [`docs/brave-wallet-core-architecture.md`](docs/brave-wallet-core-architecture.md) — exact mapping of `native/ens_multichain_cpp/` → `components/brave_wallet/browser/ens_resolver_task.*` and `native/sui_core_ffi/` → `components/brave_wallet/rust/` + `SuiTxManager`, plus the Web3 (browser core) / Web4 (opt-in MCP, x402, Walrus, Durable Objects) boundary. Drop-in wiring: [`native/BUILD.gn.example`](native/BUILD.gn.example) and [`native/brave_wallet_sui.mojom`](native/brave_wallet_sui.mojom).
-
-See also [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md) for a concrete map of what can move upstream into [`arbuthnot-eth/passki`](https://github.com/arbuthnot-eth/passki) and [`brave/brave-core`](https://github.com/brave/brave-core).
-
-Live Brave Shield Agents (Atlas edge): [`https://atlas.imbibed.workers.dev`](https://atlas.imbibed.workers.dev) — Cloudflare script `atlas` on the `imbibed` account. The WaaP sign-in bridge stays at [`/waap-bridge`](https://atlas.imbibed.workers.dev/waap-bridge).
+Engineering brief: [`docs/brave-wallet-core-architecture.md`](docs/brave-wallet-core-architecture.md). Upstream map for [`passki`](https://github.com/arbuthnot-eth/passki) and [`brave-core`](https://github.com/brave/brave-core): [`docs/passki-and-brave-wallet-roadmap.md`](docs/passki-and-brave-wallet-roadmap.md). WaaP sign-in stays at [`/waap-bridge`](https://atlas.imbibed.workers.dev/waap-bridge).
 
 ## Web3 — Human-Controlled Core
 
@@ -105,9 +98,7 @@ The Move package lives at `move/personal_vault` (`PersonalVault`, `AgentCap`, `s
 
 ## Atlas — Cloudflare Reference Architecture
 
-**Atlas** is the Cloudflare Edge Plane behind **Brave Shield Agents**. The live script is `atlas` at `https://atlas.imbibed.workers.dev`. `GET /` is the interactive landing and Live Shield Console. Health and edge-status identify the plane as `name: "Atlas"`, `service: "atlas"`, with `legacyService: "sui-usdc-worker"` for older clients.
-
-This is a reusable, customer-ready reference implementation of the Cloudflare Developer Platform — the same shape a Forward Deployed Engineer would leave with a design partner.
+**Atlas** is the Cloudflare Edge Plane behind **Brave Shield Agents**. The live script is `atlas` at `https://atlas.imbibed.workers.dev`. `GET /` is the interactive landing. Health and edge-status identify the plane as `name: "Atlas"`, `service: "atlas"`, with `legacyService: "sui-usdc-worker"` for older clients.
 
 ```
 Brave Wallet / passki / WaaP     Atlas (Cloudflare Edge Plane)        Chains & inference
@@ -138,11 +129,11 @@ Brave Wallet / passki / WaaP     Atlas (Cloudflare Edge Plane)        Chains & i
 - **Extension popup windows are not tabs.** `chrome.tabs.query({ currentWindow: true })` can miss `/demo/creator` when the toolbar popup opens. Atlas discovery uses `lastFocusedWindow` plus a `chrome.scripting.executeScript` fallback.
 - **Tests use the KV/memory fallback on purpose.** Unit tests do not spin a real Durable Object; `MemoryEdgeStore` is the bit-compatible twin of `ctx.storage.sql.exec`.
 
-### How the three teams should read this
+### Reading the edge plane
 
-- **Brave Web3 Core:** C++20 ENSIP-9/11/19 + anti-spoofing, Rust-to-C++ `sui_core_ffi` (no blind signing, `sui_evaluate_wallet_firewall`), `native/BUILD.gn.example`, `native/brave_wallet_sui.mojom`. The browser core compiles with no Worker dependency.
-- **Stripe Atlas / full-stack edge:** versioned REST JSON, feature flags with exit criteria, Prometheus metrics, published SLOs/SLIs, structured trace ids, and zero-fee founder/ambassador USDC treasury flows.
-- **Cloudflare FDE:** this section *is* the reference architecture — Workers + KV + SQLite DOs + Alarms + Workers AI + observability — plus the edge cases above, ready to reuse with another customer.
+- **Brave Wallet / brave-core:** C++20 ENSIP-9/11/19 + anti-spoofing, Rust-to-C++ `sui_core_ffi` (no blind signing, `sui_evaluate_wallet_firewall`), `native/BUILD.gn.example`, and `native/brave_wallet_sui.mojom`. The browser core compiles with no Worker dependency.
+- **Payments and treasury:** versioned REST JSON, feature flags with exit criteria, Prometheus metrics, published SLOs/SLIs, structured trace ids, and zero-fee founder/ambassador USDC flows.
+- **Cloudflare Workers:** the reference shape here is Workers + KV + SQLite Durable Objects + Alarms + Workers AI + observability, including the edge cases above.
 
 ```bash
 npm run worker:dev

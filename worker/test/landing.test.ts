@@ -19,6 +19,9 @@ describe('Brave Shield Agents landing', () => {
     expect(html).toContain('Safe Payment');
     expect(html).toContain('Address Poisoning');
     expect(html).toContain('Oversized Spend');
+    expect(html).toContain('id="recipient"');
+    expect(html).toContain('id="amount"');
+    expect(html).toContain('\u0430lice.eth');
     expect(html).toContain('>Inspect<');
     expect(html).toContain('Zero-Fee Sui USDC');
     expect(html).toContain('Native C++/Rust Firewall');
@@ -30,6 +33,8 @@ describe('Brave Shield Agents landing', () => {
     expect(html).toContain('/api/v1/slo');
     expect(html).toContain('/api/mcp');
     expect(html).toContain('https://github.com/arbuthnot-eth/brave-sui-usdc');
+    expect(html).toContain('https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml');
+    expect(html).toContain('https://suiscan.xyz/testnet/object/0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f');
     expect(html).toContain('/shield-console.js');
     expect(html).not.toContain('Live Shield Console');
     expect(html).not.toContain('fonts.googleapis.com');
@@ -56,6 +61,8 @@ describe('Brave Shield Agents landing', () => {
     expect(body).toContain('POST');
     expect(body).toContain('/api/tx/inspect');
     expect(body).toContain('/api/cf/edge-status');
+    expect(body).toContain('0x8f3a1c2e9b74d056a0e18c4f27b9d3a1c6e5f8024b17d9c0a3e6f1b248c5d79e');
+    expect(body).not.toContain('"sender": "0x1"');
     expect(body).not.toContain('/api/v1/flags');
     expect(body).not.toContain('/api/v1/models');
     expect(body).toBe(shieldConsoleJs());

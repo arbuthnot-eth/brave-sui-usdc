@@ -3,16 +3,22 @@
 export const SHIELD_CONSOLE_JS = `(() => {
   const $ = (id) => document.getElementById(id);
 
+  const SENDER = "0x8f3a1c2e9b74d056a0e18c4f27b9d3a1c6e5f8024b17d9c0a3e6f1b248c5d79e";
+  const RECIPIENT = "0x2c91e8a04f5b6d1738a0c4e9f2b17d5a8c3e6f0194b2d7c5e8a1f3b046d9c27e";
+  const KNOWN = "0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+  const LOOKALIKE = "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789";
+
   const PRESETS = {
     safe: {
+      recipient: RECIPIENT,
+      amount: "1.00",
       body: {
-        sender: "0x1",
-        recipient: "0x2",
-        amountBaseUnits: "1000000",
+        sender: SENDER,
+        recipient: RECIPIENT,
         network: "mainnet",
         firewallPolicy: {
           firstTimeRecipient: false,
-          trustedRecipients: ["0x2"],
+          trustedRecipients: [RECIPIENT],
           perTxCapBaseUnits: "50000000",
           dailyCapBaseUnits: "200000000",
           dailySpentBaseUnits: "0"
@@ -20,15 +26,16 @@ export const SHIELD_CONSOLE_JS = `(() => {
       }
     },
     poison: {
+      recipient: LOOKALIKE,
+      amount: "1.00",
       body: {
-        sender: "0x1",
-        recipient: "0xabcdef01ffffffffffffffffffffffffffffffffffffffffffffffff23456789",
-        amountBaseUnits: "1000000",
+        sender: SENDER,
+        recipient: LOOKALIKE,
         network: "mainnet",
-        knownAddresses: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],
+        knownAddresses: [KNOWN],
         firewallPolicy: {
           firstTimeRecipient: true,
-          trustedRecipients: ["0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"],
+          trustedRecipients: [KNOWN],
           perTxCapBaseUnits: "50000000",
           dailyCapBaseUnits: "200000000",
           dailySpentBaseUnits: "0"
@@ -36,10 +43,11 @@ export const SHIELD_CONSOLE_JS = `(() => {
       }
     },
     oversized: {
+      recipient: RECIPIENT,
+      amount: "500.00",
       body: {
-        sender: "0x1",
-        recipient: "0x2",
-        amountBaseUnits: "500000000",
+        sender: SENDER,
+        recipient: RECIPIENT,
         network: "mainnet",
         firewallPolicy: {
           firstTimeRecipient: true,
@@ -112,8 +120,34 @@ export const SHIELD_CONSOLE_JS = `(() => {
     return "Block";
   }
 
-  async function runInspect() {
+  function applyPreset(key) {
+    selected = key in PRESETS ? key : "safe";
     const preset = PRESETS[selected];
+    const recipient = $("recipient");
+    const amount = $("amount");
+    if (recipient) recipient.value = preset.recipient;
+    if (amount) amount.value = preset.amount;
+    document.querySelectorAll("[data-preset]").forEach((other) => {
+      const on = other.getAttribute("data-preset") === selected;
+      other.classList.toggle("is-active", on);
+      other.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
+
+  function buildBody() {
+    const preset = PRESETS[selected];
+    const recipient = (($("recipient") && $("recipient").value) || "").trim();
+    const amount = (($("amount") && $("amount").value) || "").trim() || "1.00";
+    const body = Object.assign({}, preset.body, {
+      recipient: recipient || preset.recipient,
+      amount: amount,
+      knownAddresses: preset.body.knownAddresses || [KNOWN]
+    });
+    delete body.amountBaseUnits;
+    return body;
+  }
+
+  async function runInspect() {
     const btn = $("inspect-btn");
     const result = $("result");
     const raw = $("inspect-raw");
@@ -123,7 +157,7 @@ export const SHIELD_CONSOLE_JS = `(() => {
       const res = await fetch("/api/tx/inspect", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(preset.body)
+        body: JSON.stringify(buildBody())
       });
       const data = await res.json();
       const verdict = data.verdict || (data.ok ? "allow" : "block");
@@ -169,16 +203,12 @@ export const SHIELD_CONSOLE_JS = `(() => {
 
   document.querySelectorAll("[data-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      selected = btn.getAttribute("data-preset") || "safe";
-      document.querySelectorAll("[data-preset]").forEach((other) => {
-        const on = other === btn;
-        other.classList.toggle("is-active", on);
-        other.setAttribute("aria-selected", on ? "true" : "false");
-      });
+      applyPreset(btn.getAttribute("data-preset") || "safe");
     });
   });
 
   $("inspect-btn")?.addEventListener("click", () => { void runInspect(); });
+  applyPreset("safe");
   void loadStatus();
 })();
 `;
@@ -313,6 +343,39 @@ export function braveShieldAgentsLandingHtml(): string {
       font-weight: 600;
       letter-spacing: .08em;
       text-transform: uppercase;
+      color: var(--quiet);
+    }
+    .fields {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 120px;
+      gap: 8px;
+      margin: 0 0 8px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .field label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: var(--quiet);
+    }
+    .field input {
+      appearance: none;
+      width: 100%;
+      border: 1px solid var(--line);
+      background: var(--fill);
+      color: var(--fg);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      outline: none;
+      transition: border-color .15s ease;
+    }
+    .field input:focus { border-color: rgba(251,84,43,.45); }
+    .hint {
+      margin: 0 0 14px;
+      font-size: 12px;
+      line-height: 1.45;
       color: var(--quiet);
     }
     .tabs {
@@ -461,6 +524,7 @@ export function braveShieldAgentsLandingHtml(): string {
       .wrap { width: min(760px, calc(100% - 32px)); }
       .hero { padding: 44px 0 28px; }
       .tabs { flex-direction: column; }
+      .fields { grid-template-columns: 1fr; }
       .features { grid-template-columns: 1fr; gap: 16px; padding-bottom: 40px; }
       header, footer { flex-wrap: wrap; }
       .risk { max-width: none; }
@@ -501,6 +565,17 @@ export function braveShieldAgentsLandingHtml(): string {
         <button type="button" role="tab" aria-selected="false" data-preset="poison">Address Poisoning</button>
         <button type="button" role="tab" aria-selected="false" data-preset="oversized">Oversized Spend</button>
       </div>
+      <div class="fields">
+        <div class="field">
+          <label for="recipient">Recipient</label>
+          <input id="recipient" name="recipient" type="text" spellcheck="false" autocomplete="off" placeholder="0x… or name" />
+        </div>
+        <div class="field">
+          <label for="amount">USDC</label>
+          <input id="amount" name="amount" type="text" inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="1.00" />
+        </div>
+      </div>
+      <p class="hint">Use a preset, or paste a Sui address or a spoofed name such as аlice.eth.</p>
       <button type="button" class="primary" id="inspect-btn"><span id="inspect-btn-label">Inspect</span></button>
       <div class="result" id="result" hidden>
         <div class="verdict-row">
@@ -535,8 +610,10 @@ export function braveShieldAgentsLandingHtml(): string {
     </section>
 
     <footer>
-      <span>Atlas edge</span>
-      <nav aria-label="Developer">
+      <span>Proof</span>
+      <nav aria-label="Proof">
+        <a href="https://github.com/arbuthnot-eth/brave-sui-usdc/actions/workflows/ci.yml">CI</a>
+        <a href="https://suiscan.xyz/testnet/object/0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f">Testnet package</a>
         <a href="/metrics">/metrics</a>
         <a href="/api/v1/slo">/api/v1/slo</a>
         <a href="/api/mcp">/api/mcp</a>
