@@ -10,6 +10,25 @@ export const USDC_TYPES = {
 
 export const USDC_DECIMALS = 6;
 
+/** PersonalVault package IDs. Env `VITE_VAULT_PACKAGE_ID` / `VITE_VAULT_PACKAGE_LATEST` override these. */
+export const VAULT_PACKAGES: Record<SuiNetwork, { original?: string; latest?: string; upgradeCap?: string; digest?: string }> = {
+  testnet: {
+    original: '0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f',
+    latest: '0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f',
+    upgradeCap: '0x64e8d1f5e9959329e6fffc71b477ad45b1e10c862d869eef3cbf56b576a89a79',
+    digest: '3AWjuZHS2n8wydpzQmixD4eMrXF6SbiqPJTndFwdtAzS',
+  },
+  mainnet: {},
+};
+
+export function vaultPackageFor(network: SuiNetwork): { original?: string; latest?: string; upgradeCap?: string; digest?: string } {
+  const published = VAULT_PACKAGES[network];
+  const original = envString('VITE_VAULT_PACKAGE_ID') ?? published.original;
+  const latest = envString('VITE_VAULT_PACKAGE_LATEST') ?? published.latest ?? original;
+  return { original, latest, upgradeCap: published.upgradeCap, digest: published.digest };
+};
+
+
 /** Protocol-level gasless USDC minimum: 0.01 USDC = 10_000 base units. */
 export const MIN_USDC_BASE_UNITS = 10_000n;
 

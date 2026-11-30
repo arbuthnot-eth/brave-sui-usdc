@@ -469,6 +469,7 @@ async function handle(request: ExtRequest, sender?: chrome.runtime.MessageSender
     case 'RESOLVE_ENS':
     case 'RESOLVE_OWN_ALIAS':
     case 'LINK_ENS_NAME':
+    case 'PREPARE_ENS_SYNC':
       return handleEnsWalletRequest(request, { workerBaseUrl: await runtimeBridgeUrl() });
     case 'SEND_USDC':
     case 'PROVISION_IKA':

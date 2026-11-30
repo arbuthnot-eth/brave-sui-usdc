@@ -96,6 +96,7 @@ async function handle(request: ExtRequest): Promise<unknown> {
     case 'RESOLVE_ENS':
     case 'RESOLVE_OWN_ALIAS':
     case 'LINK_ENS_NAME':
+    case 'PREPARE_ENS_SYNC':
       return handleEnsWalletRequest(request);
     case 'SEND_USDC': {
       const handle = await ensureWaap();

@@ -4,7 +4,7 @@
  * revoked together with the AgentCap.
  */
 import { Transaction } from '@mysten/sui/transactions';
-import { USDC_TYPES, envString, type SuiNetwork } from './config';
+import { USDC_TYPES, getDefaultNetwork, vaultPackageFor, type SuiNetwork } from './config';
 import type { SealDomain, SealIdentity } from './seal';
 
 export const CLOCK_ID = '0x6';
@@ -15,10 +15,8 @@ export function usdcBalanceType(network: SuiNetwork): string {
   return `0x2::balance::Balance<${USDC_TYPES[network]}>`;
 }
 
-export function getVaultPackageIds(): { original?: string; latest?: string } {
-  const original = envString('VITE_VAULT_PACKAGE_ID');
-  const latest = envString('VITE_VAULT_PACKAGE_LATEST') ?? original;
-  return { original, latest };
+export function getVaultPackageIds(network?: SuiNetwork): { original?: string; latest?: string; upgradeCap?: string } {
+  return vaultPackageFor(network ?? getDefaultNetwork());
 }
 
 export function vaultTarget(publishedAt: string, fn: string): `${string}::vault::${string}` {

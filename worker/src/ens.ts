@@ -383,3 +383,93 @@ async function cacheSet(key: string, body: string, env?: Env): Promise<void> {
 export function clearEnsMemoryCache(): void {
   memoryCache.clear();
 }
+
+
+export interface EnsTxParamsResponse {
+  ok: true;
+  chainId: number;
+  nonce: number;
+  gasLimit: string;
+  maxFeePerGas: string;
+  maxPriorityFeePerGas: string;
+}
+
+export async function handleEnsTxParams(
+  query: { from?: string; to?: string; data?: string },
+  env?: Env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<EnsTxParamsResponse> {
+  const to = query.to?.trim();
+  if (to && !/^0x[0-9a-fA-F]{40}$/.test(to)) throw new EnsHttpError('Enter a valid resolver address.', 400);
+  const from = query.from?.trim();
+  if (from && !/^0x[0-9a-fA-F]{40}$/.test(from)) throw new EnsHttpError('Enter a valid sender address.', 400);
+
+  const chainHex = await ethRpcString('eth_chainId', [], env, fetchImpl) ?? '0x1';
+  const chainId = Number.parseInt(chainHex, 16) || 1;
+  let nonce = 0;
+  if (from) {
+    const count = await ethRpcString('eth_getTransactionCount', [from, 'pending'], env, fetchImpl);
+    if (count) nonce = Number.parseInt(count, 16) || 0;
+  }
+  const gasPrice = await ethRpcString('eth_gasPrice', [], env, fetchImpl) ?? '0x3b9aca00';
+  const priority = (await ethRpcString('eth_maxPriorityFeePerGas', [], env, fetchImpl)) ?? '0x5f5e100';
+  const gasPriceWei = BigInt(gasPrice);
+  const priorityWei = BigInt(priority);
+  const maxFee = gasPriceWei > priorityWei ? gasPriceWei * 2n : priorityWei + gasPriceWei;
+
+  let gasLimit = 350000n;
+  if (to && query.data) {
+    const estimate = await ethRpcString('eth_estimateGas', [{
+      from: from ?? undefined,
+      to,
+      data: query.data,
+      value: '0x0',
+    }], env, fetchImpl);
+    if (estimate) {
+      const estimated = BigInt(estimate);
+      gasLimit = estimated + estimated / 5n;
+      if (gasLimit < 100000n) gasLimit = 100000n;
+    }
+  }
+
+  return {
+    ok: true,
+    chainId,
+    nonce,
+    gasLimit: '0x' + gasLimit.toString(16),
+    maxFeePerGas: '0x' + maxFee.toString(16),
+    maxPriorityFeePerGas: '0x' + priorityWei.toString(16),
+  };
+}
+
+async function ethRpcString(
+  method: string,
+  params: unknown[],
+  env: Env | undefined,
+  fetchImpl: typeof fetch,
+): Promise<string | undefined> {
+  let lastError = 'No Ethereum RPC responded.';
+  for (const rpc of ensRpcUrls(env)) {
+    try {
+      const response = await fetchImpl(rpc, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!response.ok) {
+        lastError = `${rpc} HTTP ${response.status}`;
+        continue;
+      }
+      const body = (await response.json()) as { result?: string; error?: { message?: string } };
+      if (typeof body.result === 'string') return body.result;
+      lastError = body.error?.message ?? `${method} failed.`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  if (method === 'eth_chainId' || method === 'eth_gasPrice') {
+    throw new EnsHttpError(lastError, 502);
+  }
+  return undefined;
+}

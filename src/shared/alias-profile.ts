@@ -17,6 +17,7 @@ import {
 } from './ens';
 import type { ExtRequest } from './messages';
 import { loadStoredSession, saveStoredSession } from './session';
+import { prepareEnsSyncPayload } from './ens-update';
 import { resolveRecipient } from './suins';
 
 export interface AliasProfile {
@@ -83,6 +84,7 @@ export type EnsWalletRequest = Extract<
   | { type: 'RESOLVE_ENS' }
   | { type: 'RESOLVE_OWN_ALIAS' }
   | { type: 'LINK_ENS_NAME' }
+  | { type: 'PREPARE_ENS_SYNC' }
 >;
 
 export async function handleEnsWalletRequest(
@@ -100,6 +102,18 @@ export async function handleEnsWalletRequest(
   if (request.type === 'RESOLVE_ENS') {
     if (!workerBaseUrl) throw new Error('Set the HTTPS Worker URL to resolve ENS names.');
     return resolveEnsUniversal(request.name, workerBaseUrl);
+  }
+  if (request.type === 'PREPARE_ENS_SYNC') {
+    const records = stored.ensRecords;
+    if (!records) throw new Error('Resolve your ENS name first so Ika dWallet records can be compared.');
+    if (!records.readyToPublish) throw new Error('ENS records already match the Sui-controlled Ika dWallets.');
+    return prepareEnsSyncPayload({
+      records,
+      name: stored.ensName ?? stored.account?.ensName ?? records.alias,
+      resolver: records.resolver,
+      from: stored.ika?.ethAddress,
+      workerBaseUrl,
+    });
   }
   if (request.type === 'LINK_ENS_NAME') {
     const name = request.name?.trim() ? normalizeEnsName(request.name) : undefined;

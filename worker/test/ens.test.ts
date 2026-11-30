@@ -25,6 +25,7 @@ import {
   ENS_UNIVERSAL_RESOLVER,
   handleEnsResolve,
   handleEnsReverse,
+  handleEnsTxParams,
   isSafeGatewayUrl,
   parseReverseAddress,
 } from '../src/ens';
@@ -139,6 +140,30 @@ describe('Worker ENS resolve + CCIP-Read', () => {
     expect(route.status).toBe(200);
     const body = await route.json() as { name: string };
     expect(body.name).toBe('alice.eth');
+  });
+});
+
+describe('ENS tx-params', () => {
+  it('returns nonce, fees, and an estimated gas limit for a resolver update', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { method: string };
+      if (body.method === 'eth_chainId') return jsonRpc('0x1');
+      if (body.method === 'eth_getTransactionCount') return jsonRpc('0x4');
+      if (body.method === 'eth_gasPrice') return jsonRpc('0x3b9aca00');
+      if (body.method === 'eth_maxPriorityFeePerGas') return jsonRpc('0x5f5e100');
+      if (body.method === 'eth_estimateGas') return jsonRpc('0x30d40');
+      throw new Error(body.method);
+    }));
+    const params = await handleEnsTxParams({ from: EVM, to: RESOLVER, data: '0xac9650d8' });
+    expect(params).toMatchObject({ ok: true, chainId: 1, nonce: 4 });
+    expect(BigInt(params.gasLimit)).toBe(BigInt('0x30d40') + BigInt('0x30d40') / 5n);
+    const route = await worker.fetch(new Request(
+      `https://sui-usdc-worker.test/api/ens/tx-params?from=${EVM}&to=${RESOLVER}&data=0xac9650d8`,
+    ), {} as Env);
+    expect(route.status).toBe(200);
+    const body = await route.json() as { nonce: number; chainId: number };
+    expect(body.nonce).toBe(4);
+    expect(body.chainId).toBe(1);
   });
 });
 

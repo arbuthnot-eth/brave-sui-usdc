@@ -3,6 +3,7 @@ import { authMethodLabel, sessionAuthMethod } from '../shared/auth';
 import { getConfiguredBridgeUrl, getDefaultNetwork, type SuiNetwork } from '../shared/config';
 import { extCall } from '../shared/client';
 import { displaySuiAlias, isEnsName, type EnsMultichainRecords, type EnsRecordStatus } from '../shared/ens';
+import type { EnsSyncPayload } from '../shared/ens-update';
 import type { IkaStatus, SendResult, WalletSession } from '../shared/messages';
 import { formatUsdcFixed, looksLikeSuins } from '../shared/usdc';
 import { AgentsPanel, MemoryPanel, VaultPanel } from './VaultViews';
@@ -45,6 +46,8 @@ export function App({ mode }: { mode: Mode }) {
   const [resolved, setResolved] = useState<string | null>(null);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
   const [ikaBusy, setIkaBusy] = useState<string | null>(null);
+  const [ensSync, setEnsSync] = useState<EnsSyncPayload | null>(null);
+  const [ensSyncBusy, setEnsSyncBusy] = useState<string | null>(null);
   const [bridgeUrl, setBridgeUrl] = useState(session?.bridgeUrl ?? getConfiguredBridgeUrl());
 
   const refresh = useCallback(async () => {
@@ -182,6 +185,51 @@ export function App({ mode }: { mode: Mode }) {
       } : prev);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const prepareEnsSync = async () => {
+    setError(null);
+    setEnsSyncBusy('Preparing ENS sync…');
+    try {
+      const payload = await extCall<EnsSyncPayload>({ type: 'PREPARE_ENS_SYNC' });
+      setEnsSync(payload);
+    } catch (err) {
+      setEnsSync(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnsSyncBusy(null);
+    }
+  };
+
+  const copyEnsSync = async () => {
+    if (!ensSync) return;
+    try {
+      await copyText(ensSync.copyText);
+      setNotice('Copied resolver address and calldata.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const submitEnsWithBraveWallet = async () => {
+    if (!ensSync) return;
+    const eth = (window as unknown as { ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } }).ethereum;
+    if (!eth?.request) {
+      setError('Brave Wallet is not available in this popup. Copy the calldata and approve it in Brave Wallet instead.');
+      return;
+    }
+    setEnsSyncBusy('Requesting Brave Wallet approval…');
+    setError(null);
+    try {
+      const accounts = await eth.request({ method: 'eth_requestAccounts' }) as string[];
+      const tx = { ...ensSync.ethSendTransaction, from: ensSync.ethSendTransaction.from ?? accounts[0] };
+      const hash = await eth.request({ method: 'eth_sendTransaction', params: [tx] });
+      setNotice(`ENS sync submitted: ${String(hash)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnsSyncBusy(null);
     }
   };
 
@@ -388,11 +436,38 @@ export function App({ mode }: { mode: Mode }) {
                     <span>{ensStatusLabel(record.status)}</span>
                   </div>
                 ))}
-                {ensRecords.readyToPublish ? (
-                  <p className="muted">ENS is ready to publish or sync the Sui-controlled Ika addresses.</p>
+                {ensRecords.readyToPublish && ensRecords.resolver ? (
+                  <>
+                    <p className="muted">ENS is ready to publish or sync the Sui-controlled Ika addresses.</p>
+                    <button
+                      className="btn btn-primary btn-full"
+                      disabled={Boolean(ensSyncBusy)}
+                      onClick={() => void prepareEnsSync()}
+                    >
+                      {ensSyncBusy ?? 'Sync ENS records'}
+                    </button>
+                  </>
+                ) : ensRecords.readyToPublish ? (
+                  <p className="muted">ENS is ready to sync once the name’s Public Resolver address is resolved.</p>
                 ) : null}
                 {ensRecords.allMatch ? (
                   <p className="muted">All linked ENS coin records match this Sui alias.</p>
+                ) : null}
+                {ensSync ? (
+                  <div className="ens-sync">
+                    <p className="muted mono">to {ensSync.resolver}</p>
+                    <button className="btn btn-secondary btn-full" type="button" onClick={() => void copyEnsSync()}>
+                      Copy calldata
+                    </button>
+                    <button className="btn btn-secondary btn-full" type="button" disabled={Boolean(ensSyncBusy)} onClick={() => void submitEnsWithBraveWallet()}>
+                      Approve in Brave Wallet
+                    </button>
+                    {ika?.ethAddress && ika.readyToSign ? (
+                      <p className="muted">{ensSync.ika.note}</p>
+                    ) : (
+                      <p className="muted">You can approve this in Brave Wallet before the Ika EVM dWallet is funded with ETH for gas.</p>
+                    )}
+                  </div>
                 ) : null}
               </div>
             ) : null}

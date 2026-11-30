@@ -231,3 +231,5 @@ button { cursor: pointer; }
 .ens-chip.ready { color: var(--usdc); }
 .ens-chip.mismatch { color: var(--danger); background: var(--danger-dim); border-color: transparent; }
 .ens-link-field { margin-top: 10px; margin-bottom: 0; }
+
+.ens-sync { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }

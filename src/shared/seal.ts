@@ -6,7 +6,7 @@
 import { SealClient, SessionKey, type ExportedSessionKey } from '@mysten/seal';
 import { Transaction } from '@mysten/sui/transactions';
 import { getSuiGrpcClient } from './sui-clients';
-import { envString, type SuiNetwork } from './config';
+import { getDefaultNetwork, vaultPackageFor, type SuiNetwork } from './config';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 
 export const DOMAIN_VAULT = 0;
@@ -97,10 +97,8 @@ export function parseSealIdentity(id: Uint8Array | string): SealIdentity {
   return { bytes: new Uint8Array(bytes), hex: bytesToHex(bytes), vaultId, domain, keyVersion };
 }
 
-export function getVaultPackageIds(): { original?: string; latest?: string } {
-  const original = envString('VITE_VAULT_PACKAGE_ID');
-  const latest = envString('VITE_VAULT_PACKAGE_LATEST') ?? original;
-  return { original, latest };
+export function getVaultPackageIds(network?: SuiNetwork): { original?: string; latest?: string; upgradeCap?: string } {
+  return vaultPackageFor(network ?? getDefaultNetwork());
 }
 
 export function getSealClient(network: SuiNetwork): SealClient {

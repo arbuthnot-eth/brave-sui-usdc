@@ -1,0 +1,12 @@
+# Published on Sui Testnet (2026-11-29, America/New_York).
+# Transaction: 3AWjuZHS2n8wydpzQmixD4eMrXF6SbiqPJTndFwdtAzS
+# Publisher:    0x69ce570e176ce3692b9be8dfa227001bdcadfdb7afb0ea13ec39858417ffe8a1
+
+[testnet]
+package-id = "0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f"
+published-at = "0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f"
+upgrade-cap = "0x64e8d1f5e9959329e6fffc71b477ad45b1e10c862d869eef3cbf56b576a89a79"
+digest = "3AWjuZHS2n8wydpzQmixD4eMrXF6SbiqPJTndFwdtAzS"
+modules = ["vault"]
+explorer = "https://suiscan.xyz/testnet/object/0xd101170585c7b0499365b55fbcad806365b86dcaee14692a9d704abd12bb454f"
+tx-explorer = "https://suiscan.xyz/testnet/tx/3AWjuZHS2n8wydpzQmixD4eMrXF6SbiqPJTndFwdtAzS"

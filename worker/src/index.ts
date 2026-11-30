@@ -12,6 +12,7 @@
  *   POST /api/agent/run       — bounded task under AgentCap policy
  *   GET  /api/ens/resolve     — ENS Universal Username (ENSIP-9 / SLIP-44)
  *   GET  /api/ens/reverse     — primary ENS name for an EVM or Sui address
+ *   GET  /api/ens/tx-params   — nonce / gas for an ENS record-update transaction
  */
 import { isAllowedBridgeOrigin, isValidExtensionId } from '../../src/shared/bridge-auth';
 import { AgentPolicyError } from '../../src/shared/strawman';
@@ -19,7 +20,7 @@ import { agentStoreMode, publicAgentView, registerAgent, revokeAgent, runAgentTa
 import { BRIDGE_JS } from './bridge-bundle.generated';
 import { bridgePageHtml } from './bridge-html';
 import { errorStatus, sponsorTransaction, type SponsorRequestBody } from './sponsor';
-import { EnsHttpError, handleEnsResolve, handleEnsReverse } from './ens';
+import { EnsHttpError, handleEnsResolve, handleEnsReverse, handleEnsTxParams } from './ens';
 import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 
 const PAGE_HEADERS = {
@@ -129,6 +130,19 @@ export default {
       try {
         const address = url.searchParams.get('address') ?? '';
         return json(await handleEnsReverse(address, env), 200, origin, env, 'GET, OPTIONS');
+      } catch (error) {
+        const status = error instanceof EnsHttpError ? error.status : 500;
+        return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/ens/tx-params') {
+      try {
+        return json(await handleEnsTxParams({
+          from: url.searchParams.get('from') ?? undefined,
+          to: url.searchParams.get('to') ?? undefined,
+          data: url.searchParams.get('data') ?? undefined,
+        }, env), 200, origin, env, 'GET, OPTIONS');
       } catch (error) {
         const status = error instanceof EnsHttpError ? error.status : 500;
         return json({ ok: false, error: error instanceof Error ? error.message : String(error) }, status, origin, env, 'GET, OPTIONS');

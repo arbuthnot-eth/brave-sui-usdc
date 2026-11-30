@@ -75,6 +75,7 @@ export type ExtRequest =
   | { type: 'RESOLVE_ENS'; name: string }
   | { type: 'RESOLVE_OWN_ALIAS' }
   | { type: 'LINK_ENS_NAME'; name: string | null }
+  | { type: 'PREPARE_ENS_SYNC' }
   | { type: 'SEND_USDC'; recipient: string; amount: string }
   | { type: 'GET_IKA_STATUS' }
   | { type: 'PROVISION_IKA'; curve?: IkaCurveName }

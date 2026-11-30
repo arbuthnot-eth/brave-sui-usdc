@@ -246,6 +246,7 @@ export interface EnsMultichainRecord {
 export interface EnsMultichainRecords {
   alias?: string;
   owner: string;
+  resolver?: string;
   records: EnsMultichainRecord[];
   allMatch: boolean;
   readyToPublish: boolean;
@@ -267,7 +268,7 @@ export function buildEnsMultichainRecords(input: {
   suiAddress: string;
   alias?: string;
   ika?: IkaDerivedAddresses;
-  ens?: Partial<Pick<EnsResolveResult, 'suiAddress' | 'evmAddress' | 'btcAddress' | 'solAddress' | 'name'>>;
+  ens?: Partial<Pick<EnsResolveResult, 'suiAddress' | 'evmAddress' | 'btcAddress' | 'solAddress' | 'name' | 'resolver'>>;
 }): EnsMultichainRecords {
   const owner = normalizeSuiAddress(input.suiAddress);
   const expected: Record<EnsChain, string | undefined> = {
@@ -301,6 +302,7 @@ export function buildEnsMultichainRecords(input: {
   return {
     alias: input.alias || input.ens?.name,
     owner,
+    resolver: input.ens?.resolver,
     records,
     allMatch: comparable.length > 0 && comparable.every((r) => r.status === 'match'),
     readyToPublish: comparable.some((r) => r.status === 'ready' || r.status === 'mismatch'),
