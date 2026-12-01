@@ -98,7 +98,7 @@ describe('worker HTTP endpoints', () => {
   it('answers GET and HEAD for /health and /waap-bridge', async () => {
     const health = await worker.fetch(new Request('http://localhost:8787/health'));
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ ok: true, name: 'Atlas', service: 'atlas', legacyService: 'sui-usdc-worker', agentStore: 'memory', ai: 'local-router', durableObjects: 'memory', x402: true, mcp: true, modelRouter: true, ambassadors: true, mvr: true, txInspect: true, creatorDiscovery: true, payLinks: true, walletFirewall: true, waapOfficialSdk: true, googleStrawman: true, cloudflareEdge: true, workersAi: false, sqliteDo: false, alarms: true });
+    expect(await health.json()).toEqual({ ok: true, name: 'Atlas', service: 'atlas', legacyService: 'sui-usdc-worker', agentStore: 'memory', ai: 'local-router', durableObjects: 'memory', x402: true, mcp: true, walrusMemory: true, standaloneAuth: true, modelRouter: true, ambassadors: true, mvr: true, txInspect: true, creatorDiscovery: true, payLinks: true, walletFirewall: true, waapOfficialSdk: true, googleStrawman: true, cloudflareEdge: true, workersAi: false, sqliteDo: false, alarms: true });
 
     const healthHead = await worker.fetch(new Request('http://localhost:8787/health', { method: 'HEAD' }));
     expect(healthHead.status).toBe(200);
@@ -205,7 +205,7 @@ describe('agent KV store', () => {
     expect(row!.value).not.toMatch(/^v1:/);
     expect(row!.expiration).toBe(kvExpirationOptions(input.expiresMs as number).expiration);
     const health = await worker.fetch(new Request('http://localhost:8787/health'), env);
-    expect(await health.json()).toEqual({ ok: true, name: 'Atlas', service: 'atlas', legacyService: 'sui-usdc-worker', agentStore: 'kv', ai: 'local-router', durableObjects: 'kv', x402: true, mcp: true, modelRouter: true, ambassadors: true, mvr: true, txInspect: true, creatorDiscovery: true, payLinks: true, walletFirewall: true, waapOfficialSdk: true, googleStrawman: true, cloudflareEdge: true, workersAi: false, sqliteDo: false, alarms: true });
+    expect(await health.json()).toEqual({ ok: true, name: 'Atlas', service: 'atlas', legacyService: 'sui-usdc-worker', agentStore: 'kv', ai: 'local-router', durableObjects: 'kv', x402: true, mcp: true, walrusMemory: true, standaloneAuth: true, modelRouter: true, ambassadors: true, mvr: true, txInspect: true, creatorDiscovery: true, payLinks: true, walletFirewall: true, waapOfficialSdk: true, googleStrawman: true, cloudflareEdge: true, workersAi: false, sqliteDo: false, alarms: true });
 
     const ran = await runAgentTask({ agentCapId: '0xkv1', task: 'append_note', note: 'stored in kv' }, env);
     expect(ran.result).toBe('stored in kv');

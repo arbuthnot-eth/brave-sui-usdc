@@ -12,6 +12,13 @@ interface Env {
   WALRUS_NETWORK?: string;
   WALRUS_PUBLISHER_URL?: string;
   WALRUS_AGGREGATOR_URL?: string;
+  WALRUS_ALLOW_MAINNET?: string;
+  MEMORY_ENCRYPTION_KEY?: string;
+  MEMWAL_ACCOUNT_ID?: string;
+  MEMWAL_PRIVATE_KEY?: string;
+  MEMWAL_SERVER_URL?: string;
+  MEMWAL_NAMESPACE?: string;
+  MEMWAL_NETWORK?: string;
   VAULT_PACKAGE_ID?: string;
   VAULT_PACKAGE_LATEST?: string;
   ETH_RPC_URL?: string;

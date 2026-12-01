@@ -36,6 +36,14 @@
  *   POST /api/x402/verify
  *   GET  /api/mcp             — MCP discovery (Streamable HTTP)
  *   POST /api/mcp             — MCP JSON-RPC 2.0 (official AI clients; no subscription proxy)
+ *   GET  /api/auth/challenge  — mint a one-time standalone sign-in nonce
+ *   GET  /api/auth/session    — current HttpOnly session (no secrets)
+ *   POST /api/auth/passkey/options|/verify, /api/auth/siwe/verify,
+ *        /api/auth/solana/verify, /api/auth/waap/verify, /api/auth/logout
+ *   GET  /api/memory          — Walrus-backed Shield memory agent status
+ *   POST /api/memory/remember
+ *   POST /api/memory/recall
+ *   POST /api/memory/forget
  *   POST /api/providers/register — self-hosted open-weights x402 hosts (ToS-guarded)
  *   GET  /api/cf/edge-status — colo, SQLite DO, alarms, KV, Workers AI Gemma
  *   GET  /api/v1/flags and /api/flags — feature flags + rollback criteria
@@ -104,6 +112,8 @@ import {
   sloReport,
 } from './atlas-observability';
 import { handleMcp } from './mcp';
+import { handleAuthRoutes } from './auth-session';
+import { handleMemoryRoutes } from './memory-agent';
 import { handleByoKey, handleChatCompletions, handleModelsList, handleProviderRegister } from './model-router';
 import { handleInferenceQuote, handleRentalLease, handleRentalList, handleRentalQuote } from './rentals';
 import { handleAmbassadorRoutes } from './ambassadors';
@@ -207,6 +217,8 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
         durableObjects: strawmanRuntimeEnabled(env),
         x402: true,
         mcp: true,
+        walrusMemory: true,
+        standaloneAuth: true,
         modelRouter: true,
         ambassadors: true,
         mvr: true,
@@ -420,6 +432,12 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
       }
       return new Response(upstream.body, { status: upstream.status, headers });
     }
+
+    const authResponse = await handleAuthRoutes(request, env, corsHeaders(origin, env, 'GET, HEAD, POST, OPTIONS'));
+    if (authResponse) return authResponse;
+
+    const memoryResponse = await handleMemoryRoutes(request, env, corsHeaders(origin, env, 'GET, HEAD, POST, OPTIONS'));
+    if (memoryResponse) return memoryResponse;
 
     if (request.method === 'POST' && url.pathname === '/api/agent/register') {
       if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);

@@ -24,6 +24,7 @@ import { handleMvrResolve, parseMvrNetwork } from './mvr';
 import { challengeFor, merchantFor, parseX402Network } from './x402';
 import { quoteToMcpSummary, parseQuoteBody } from './rentals';
 import { catalogGoogleStrawman, quoteGoogleStrawman } from '../../src/shared/google-strawman';
+import { callMemoryTool } from './memory-agent';
 
 export const MCP_TOOLS = [
   {
@@ -112,6 +113,50 @@ export const MCP_TOOLS = [
         network: { type: 'string', description: 'mainnet (default) or testnet, for the MVR REST API' },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'memory_remember' as const,
+    description: 'Persist a Shield threat memory (flagged address, poisoning attempt, homoglyph ENS name, allow-list entry, or note). Ciphertext is stored as a testnet Walrus blob; a small index stays in KV / memory. Requires APPEND_MEMORY. Never auto-signs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Memory text to store' },
+        kind: { type: 'string', description: 'flagged_address, poisoning_attempt, homoglyph_ens, allowlist, or note' },
+        subject: { type: 'string', description: 'Address or ENS name this memory is about' },
+        tags: { type: 'array', items: { type: 'string' } },
+        namespace: { type: 'string', description: 'Defaults to shield' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'memory_recall' as const,
+    description: 'Search this agent’s Shield threat memory by query, kind, subject, or tags. Requires READ_MEMORY. Never auto-signs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        kind: { type: 'string' },
+        subject: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        namespace: { type: 'string' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'memory_forget' as const,
+    description: 'Drop matching rows from the private memory index (Walrus blobs are not deleted). Requires WRITE_STORAGE. Never auto-signs and never spends WAL/SUI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        subject: { type: 'string' },
+        query: { type: 'string' },
+        kind: { type: 'string' },
+        namespace: { type: 'string' },
+      },
     },
   },
 ];
@@ -216,7 +261,7 @@ async function handleMcpMessage(
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-      instructions: 'Web4 tools for ENS lookup, MVR contract resolution, Gas & IKA Tank, x402 Sui USDC quotes, open-weights model hosts, strawman agent state, ambassador bounties, and unsigned USDC drafts. Never auto-signs. Does not proxy consumer AI subscriptions.',
+      instructions: 'Web4 tools for ENS lookup, MVR contract resolution, Gas & IKA Tank, x402 Sui USDC quotes, open-weights model hosts, strawman agent state, ambassador bounties, unsigned USDC drafts, and Walrus-backed Shield threat memory (remember / recall / forget). Never auto-signs. Does not proxy consumer AI subscriptions.',
     });
   }
   if (method === 'tools/list') {
@@ -228,7 +273,7 @@ async function handleMcpMessage(
       return rpcError(id, -32602, `Unknown tool: ${params.name ?? '(missing)'}`);
     }
     try {
-      const data = await callMcpTool(params.name, (params.arguments ?? {}) as Record<string, string>, request, env, cors);
+      const data = await callMcpTool(params.name, (params.arguments ?? {}) as Record<string, unknown>, request, env, cors);
       return rpcResult(id, {
         content: [{ type: 'text', text: typeof data.summary === 'string' ? data.summary : JSON.stringify(data, null, 2) }],
         structuredContent: data,
@@ -245,20 +290,25 @@ async function handleMcpMessage(
 
 async function callMcpTool(
   name: string,
-  args: Record<string, string>,
+  args: Record<string, unknown>,
   request: Request,
   env: Env,
   cors: Headers,
 ): Promise<Record<string, unknown>> {
+  const strArgs: Record<string, string> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === 'string') strArgs[key] = value;
+    else if (typeof value === 'number' || typeof value === 'boolean') strArgs[key] = String(value);
+  }
   switch (name) {
     case 'ens_lookup_address': {
-      const query = String(args.query ?? args.address ?? args.name ?? '').trim();
+      const query = String(strArgs.query ?? strArgs.address ?? strArgs.name ?? '').trim();
       if (!query) return { ok: false, summary: 'Missing query' };
       const data = await handleEnsLookup(query, env);
       return { ok: true, summary: `ENS lookup for ${query} completed.`, data };
     }
     case 'tank_status': {
-      const owner = String(args.owner ?? args.address ?? '').trim();
+      const owner = String(strArgs.owner ?? strArgs.address ?? '').trim();
       if (!owner) return { ok: false, summary: 'Missing owner address' };
       const tank = await getPublicTank(owner, env);
       if (!tank) return { ok: false, summary: `No Gas & IKA Tank is configured for ${owner}.` };
@@ -269,8 +319,8 @@ async function callMcpTool(
       };
     }
     case 'x402_resource_quote': {
-      const mode = String(args.mode ?? '').trim();
-      const resourceHint = String(args.resource ?? '');
+      const mode = String(strArgs.mode ?? '').trim();
+      const resourceHint = String(strArgs.resource ?? '');
       const wantsStrawman = mode === 'inference' || mode === 'rental'
         || resourceHint.includes('/api/inference') || resourceHint.includes('/api/rentals');
       if (wantsStrawman) {
@@ -280,11 +330,11 @@ async function callMcpTool(
         });
         return quoteToMcpSummary(quote);
       }
-      const network = parseX402Network(args.network);
+      const network = parseX402Network(strArgs.network);
       const challenge = challengeFor({
         network,
-        resource: args.resource || '/api/x402/resource',
-        payTo: args.payTo || undefined,
+        resource: strArgs.resource || '/api/x402/resource',
+        payTo: strArgs.payTo || undefined,
       });
       return { ok: true, summary: `x402 exact payment required: ${challenge.accepts[0]?.maxAmountRequired} USDC units on ${network}.`, challenge };
     }
@@ -303,7 +353,7 @@ async function callMcpTool(
     case 'agent_state': {
       const presented = parseAgentCapToken(request);
       if (!presented) throw new Error('agent_state requires X-Agent-Cap or Authorization: Bearer <AgentCap>');
-      const requested = String(args.agentCapId ?? presented).trim();
+      const requested = String(strArgs.agentCapId ?? presented).trim();
       if (requested !== presented) throw new Error('AgentCap token does not match the requested agentCapId');
       const policy = await getAgentPolicy(requested, env);
       if (!policy) throw new Error('Unknown or unregistered AgentCap');
@@ -342,9 +392,9 @@ async function callMcpTool(
       };
     }
     case 'mvr_resolve_contract': {
-      const query = String(args.query ?? args.q ?? args.name ?? '').trim();
+      const query = String(strArgs.query ?? strArgs.q ?? strArgs.name ?? '').trim();
       if (!query) return { ok: false, summary: 'Missing query' };
-      const network = parseMvrNetwork(args.network);
+      const network = parseMvrNetwork(strArgs.network);
       const data = await handleMvrResolve(query, network, env);
       const packageId = data.mvr?.packageId;
       const evm = data.ens?.addresses?.['60'];
@@ -359,7 +409,7 @@ async function callMcpTool(
       };
     }
     case 'prepare_ambassador_payout': {
-      const bountyId = String(args.bountyId ?? args.id ?? '').trim();
+      const bountyId = String(strArgs.bountyId ?? strArgs.id ?? '').trim();
       if (!bountyId) return { ok: false, summary: 'Missing bountyId' };
       const { plan, bounty } = await prepareBountyPayout(bountyId, env);
       return {
@@ -370,9 +420,13 @@ async function callMcpTool(
         autoSign: false,
       };
     }
+    case 'memory_remember':
+    case 'memory_recall':
+    case 'memory_forget':
+      return callMemoryTool(name, args, request, env);
     case 'draft_zero_fee_usdc_send': {
-      const to = String(args.to ?? '').trim();
-      const amount = parseDraftAmount(args.amount);
+      const to = String(strArgs.to ?? '').trim();
+      const amount = parseDraftAmount(strArgs.amount);
       if (!to) return { ok: false, summary: 'Missing recipient' };
       if (amount === null || amount < MIN_USDC_BASE_UNITS) {
         return { ok: false, summary: 'Amount must be at least 0.01 USDC for protocol-gasless send_funds.' };
