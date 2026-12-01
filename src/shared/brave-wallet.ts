@@ -3,13 +3,28 @@
  * Runs cleanly against a provided window-like object so unit tests do not need a browser.
  */
 
+export interface Eip1193Provider {
+  isBraveWallet?: boolean;
+  isMetaMask?: boolean;
+  request?: (args: { method: string; params?: unknown[] | Record<string, unknown> }) => Promise<unknown>;
+  providers?: Eip1193Provider[];
+}
+
 export interface BraveProviderWindow {
-  ethereum?: {
-    isBraveWallet?: boolean;
-    providers?: Array<{ isBraveWallet?: boolean }>;
-  };
+  ethereum?: Eip1193Provider;
   braveSolana?: unknown;
+  solana?: unknown;
   navigator?: { brave?: unknown };
+}
+
+/** Prefer Brave's EIP-1193 provider when several wallets are injected. */
+export function preferBraveEthereum(root: object = globalThis): Eip1193Provider | undefined {
+  const eth = (root as BraveProviderWindow).ethereum;
+  if (!eth) return undefined;
+  if (eth.isBraveWallet && typeof eth.request === 'function') return eth;
+  const brave = eth.providers?.find((provider) => provider.isBraveWallet && typeof provider.request === 'function');
+  if (brave) return brave;
+  return typeof eth.request === 'function' ? eth : undefined;
 }
 
 export interface SuiWalletSummary {

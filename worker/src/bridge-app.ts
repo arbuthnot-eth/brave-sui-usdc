@@ -24,9 +24,9 @@ import {
 } from '@mysten/sui/keypairs/passkey';
 import { getWallets } from '@mysten/wallet-standard';
 import type { AuthMethod } from '../../src/shared/auth';
-import { detectWalletEnvironment, type BraveWalletDetection } from '../../src/shared/brave-wallet';
+import { detectWalletEnvironment, preferBraveEthereum, type BraveWalletDetection } from '../../src/shared/brave-wallet';
 import { connectBraveSolana, deriveIkaSolanaUserShareSeed, detectBraveSolana } from '../../src/shared/brave-solana';
-import { base64ToBytes, bytesToBase64 } from '../../src/shared/encoding';
+import { base64ToBytes, base64UrlToBytes, bytesToBase64, bytesToBase64Url, bytesToHex } from '../../src/shared/encoding';
 import {
   parseCredentialId,
   parsePasskeyPublicKey,
@@ -79,6 +79,320 @@ function setBusy(busy: boolean): void {
     const btn = document.getElementById(id);
     if (btn instanceof HTMLButtonElement) btn.disabled = busy;
   }
+}
+
+type AuthSessionView = {
+  signedIn?: boolean;
+  method?: string;
+  address?: string;
+  credentialId?: string;
+  label?: string;
+};
+
+function isExtensionMode(): boolean {
+  return Boolean((params().get('extId') ?? '') && (params().get('state') ?? ''));
+}
+
+function extensionRuntimeAvailable(): boolean {
+  return typeof chrome !== 'undefined' && Boolean(chrome.runtime?.connect);
+}
+
+function isStandaloneMode(): boolean {
+  return !isExtensionMode() || !extensionRuntimeAvailable();
+}
+
+function shortId(value: string, head = 8, tail = 6): string {
+  if (value.length <= head + tail + 1) return value;
+  return `${value.slice(0, head)}…${value.slice(-tail)}`;
+}
+
+async function authApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  const res = await fetch(path, { credentials: 'same-origin', ...init, headers });
+  const body = await res.json().catch(() => ({})) as { error?: string } & T;
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body;
+}
+
+function hideSignedIn(): void {
+  const panel = document.getElementById('signed-in');
+  if (panel) panel.hidden = true;
+}
+
+function showSignedIn(session: AuthSessionView): void {
+  const panel = document.getElementById('signed-in');
+  const label = document.getElementById('signed-in-label');
+  const detail = document.getElementById('signed-in-detail');
+  showChooser(false);
+  if (panel) panel.hidden = false;
+  const method = session.label || session.method || 'account';
+  const id = session.address || session.credentialId || '';
+  if (label) label.textContent = `Signed in with ${method}`;
+  if (detail) {
+    const cred = session.credentialId && (session.method === 'passkey' || method === 'Passkey')
+      ? ` · credential ${shortId(session.credentialId, 10, 8)}`
+      : '';
+    detail.textContent = id ? `${shortId(id)}${cred}` : 'Session is active on this device.';
+  }
+  setStatus('You are signed in on this page. Private keys never leave your authenticator or wallet.', 'ok');
+  setBlurb('This tab holds an Atlas session cookie. Sign out any time. This page never sees a private key or seed phrase, and it will never auto-sign a transaction.');
+}
+
+function toggleButton(id: string, visible: boolean): void {
+  const btn = document.getElementById(id);
+  if (btn) btn.hidden = !visible;
+}
+
+function applyProviderVisibility(): void {
+  const passkeyOk = typeof window.PublicKeyCredential === 'function';
+  const eth = preferBraveEthereum(window);
+  const solana = detectBraveSolana(window);
+  const injectedSolana = (window as unknown as { solana?: { signMessage?: unknown } }).solana;
+  const solanaOk = Boolean(solana.available || injectedSolana?.signMessage);
+  toggleButton('btn-passkey-create', passkeyOk);
+  toggleButton('btn-passkey-signin', passkeyOk);
+  toggleButton('btn-wallet', Boolean(eth?.request));
+  toggleButton('btn-solana', solanaOk);
+  const notes: string[] = [];
+  if (!passkeyOk) notes.push('Passkeys are not available in this browser.');
+  if (!eth?.request) notes.push('Brave Wallet (EVM) was not found in this tab. Open this page in Brave and unlock Wallet to use it.');
+  if (!solanaOk) notes.push('Brave Solana is not available here (common on Brave Android). You can still use a passkey or Brave Wallet.');
+  const el = document.getElementById('provider-notes');
+  if (el) el.textContent = notes.join(' ');
+}
+
+function restorePublicKeyCreate(options: Record<string, unknown>): PublicKeyCredentialCreationOptions {
+  const user = (options.user ?? {}) as Record<string, unknown>;
+  return {
+    ...options,
+    challenge: base64UrlToBytes(String(options.challenge)),
+    user: {
+      ...user,
+      id: base64UrlToBytes(String(user.id)),
+      name: String(user.name ?? 'atlas-user'),
+      displayName: String(user.displayName ?? 'Brave Shield Agents'),
+    },
+  } as unknown as PublicKeyCredentialCreationOptions;
+}
+
+function restorePublicKeyRequest(options: Record<string, unknown>): PublicKeyCredentialRequestOptions {
+  return {
+    ...options,
+    challenge: base64UrlToBytes(String(options.challenge)),
+    allowCredentials: Array.isArray(options.allowCredentials)
+      ? (options.allowCredentials as Array<Record<string, unknown>>).map((cred) => ({
+          ...cred,
+          id: base64UrlToBytes(String(cred.id)),
+          type: 'public-key' as const,
+        }))
+      : undefined,
+  } as unknown as PublicKeyCredentialRequestOptions;
+}
+
+function serializePublicKeyCredential(cred: PublicKeyCredential, challengeId: string): Record<string, unknown> {
+  const response = cred.response;
+  const payload: Record<string, unknown> = {
+    clientDataJSON: bytesToBase64Url(new Uint8Array(response.clientDataJSON)),
+  };
+  if ('attestationObject' in response) {
+    payload.attestationObject = bytesToBase64Url(new Uint8Array((response as AuthenticatorAttestationResponse).attestationObject));
+  }
+  if ('authenticatorData' in response) {
+    const assertion = response as AuthenticatorAssertionResponse;
+    payload.authenticatorData = bytesToBase64Url(new Uint8Array(assertion.authenticatorData));
+    payload.signature = bytesToBase64Url(new Uint8Array(assertion.signature));
+    if (assertion.userHandle) payload.userHandle = bytesToBase64Url(new Uint8Array(assertion.userHandle));
+  }
+  return {
+    challengeId,
+    id: cred.id,
+    rawId: bytesToBase64Url(new Uint8Array(cred.rawId)),
+    type: cred.type,
+    response: payload,
+  };
+}
+
+async function standalonePasskey(mode: 'create' | 'assert'): Promise<void> {
+  if (typeof window.PublicKeyCredential !== 'function') {
+    throw new Error('Passkeys are not available in this browser. Try Brave on this device.');
+  }
+  const options = await authApi<{ challengeId: string; publicKey: Record<string, unknown> }>('/api/auth/passkey/options', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+  const cred = mode === 'create'
+    ? await navigator.credentials.create({ publicKey: restorePublicKeyCreate(options.publicKey) })
+    : await navigator.credentials.get({ publicKey: restorePublicKeyRequest(options.publicKey) });
+  if (!(cred instanceof PublicKeyCredential)) throw new Error('The authenticator did not return a passkey credential.');
+  const session = await authApi<AuthSessionView>('/api/auth/passkey/verify', {
+    method: 'POST',
+    body: JSON.stringify(serializePublicKeyCredential(cred, options.challengeId)),
+  });
+  authMethod = 'passkey';
+  showSignedIn(session);
+}
+
+function utf8ToHex(text: string): string {
+  return `0x${bytesToHex(new TextEncoder().encode(text))}`;
+}
+
+async function personalSignEvm(provider: { request?: (args: { method: string; params?: unknown[] }) => Promise<unknown> }, address: string, message: string): Promise<string> {
+  if (typeof provider.request !== 'function') throw new Error('No EIP-1193 provider is available.');
+  try {
+    return String(await provider.request({ method: 'personal_sign', params: [utf8ToHex(message), address] }));
+  } catch {
+    return String(await provider.request({ method: 'personal_sign', params: [message, address] }));
+  }
+}
+
+async function standaloneBraveWallet(): Promise<void> {
+  const provider = preferBraveEthereum(window);
+  if (!provider?.request) {
+    throw new Error('Brave Wallet was not found in this tab. Open this page in Brave and unlock Wallet, then retry.');
+  }
+  setStatus('Connecting Brave Wallet… approve the account request. Next you will sign a message, never a transaction.');
+  const evmAccounts = await provider.request({ method: 'eth_requestAccounts' });
+  const list = Array.isArray(evmAccounts) ? evmAccounts.map(String) : [];
+  const address = list[0];
+  if (!address) throw new Error('Brave Wallet did not return an account.');
+  let chainId: number | string = 1;
+  try {
+    const raw = await provider.request({ method: 'eth_chainId' });
+    chainId = Number.parseInt(String(raw), 16) || 1;
+  } catch {
+    // The SIWE message still binds the minted nonce and origin.
+  }
+  const minted = await authApi<{ challengeId: string; message: string }>('/api/auth/challenge', {
+    method: 'POST',
+    body: JSON.stringify({ purpose: 'siwe', address, chainId }),
+  });
+  setStatus('Approve the sign-in message in Brave Wallet. This is not a transaction.');
+  const signature = await personalSignEvm(provider, address, minted.message);
+  const session = await authApi<AuthSessionView>('/api/auth/siwe/verify', {
+    method: 'POST',
+    body: JSON.stringify({ challengeId: minted.challengeId, address, signature, message: minted.message }),
+  });
+  authMethod = 'brave-wallet';
+  accounts = [{ address, label: 'Brave Wallet' }];
+  showSignedIn(session);
+}
+
+function signatureBytes(signed: unknown): Uint8Array {
+  if (signed instanceof Uint8Array) return signed;
+  if (Array.isArray(signed)) return Uint8Array.from(signed);
+  if (signed && typeof signed === 'object') {
+    const rec = signed as { signature?: unknown };
+    if (rec.signature instanceof Uint8Array) return rec.signature;
+    if (Array.isArray(rec.signature)) return Uint8Array.from(rec.signature);
+  }
+  throw new Error('The Solana wallet did not return a signature.');
+}
+
+async function standaloneSolana(): Promise<void> {
+  const detected = detectBraveSolana(window);
+  const provider = detected.provider ?? (window as unknown as { solana?: typeof detected.provider }).solana;
+  if (!provider) {
+    throw new Error('Brave Wallet Solana was not found. This is common on Brave Android. Use a passkey or Brave Wallet instead.');
+  }
+  const connected = await connectBraveSolana(provider);
+  const minted = await authApi<{ challengeId: string; message: string }>('/api/auth/challenge', {
+    method: 'POST',
+    body: JSON.stringify({ purpose: 'solana', address: connected.address }),
+  });
+  setStatus('Approve the sign-in message in Brave Solana. This is not a transaction.');
+  if (typeof provider.signMessage !== 'function') throw new Error('This Solana wallet cannot sign messages.');
+  const signed = await provider.signMessage(new TextEncoder().encode(minted.message), 'utf8');
+  const session = await authApi<AuthSessionView>('/api/auth/solana/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      challengeId: minted.challengeId,
+      address: connected.address,
+      signature: bytesToBase64Url(signatureBytes(signed)),
+      message: minted.message,
+    }),
+  });
+  authMethod = 'brave-solana';
+  accounts = [{ address: connected.address, label: 'Brave Solana' }];
+  showSignedIn(session);
+}
+
+async function standaloneWaap(): Promise<void> {
+  const evm = waapWallet?.evm;
+  const evmAddr = waapWallet?.evmAddress?.();
+  if (evm && evmAddr) {
+    let chainId: number | string = 1;
+    try {
+      const raw = await evm.request({ method: 'eth_chainId' });
+      chainId = Number.parseInt(String(raw), 16) || 1;
+    } catch {
+      // Bound by origin + nonce even if chain id is unknown.
+    }
+    const minted = await authApi<{ challengeId: string; message: string }>('/api/auth/challenge', {
+      method: 'POST',
+      body: JSON.stringify({ purpose: 'waap', address: evmAddr, chainId }),
+    });
+    setStatus('Approve the WaaP sign-in message. This is not a transaction.');
+    const signature = await personalSignEvm(evm, evmAddr, minted.message);
+    const session = await authApi<AuthSessionView>('/api/auth/waap/verify', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'siwe', challengeId: minted.challengeId, address: evmAddr, signature, message: minted.message }),
+    });
+    showSignedIn({ ...session, address: evmAddr, label: 'WaaP' });
+    return;
+  }
+  const sui = accounts[0]?.address;
+  if (!sui || !waapWallet) throw new Error('WaaP login did not return an account to verify.');
+  const minted = await authApi<{ challengeId: string; message: string }>('/api/auth/challenge', {
+    method: 'POST',
+    body: JSON.stringify({ purpose: 'waap', address: sui }),
+  });
+  setStatus('Approve the WaaP sign-in message. This is not a transaction.');
+  const signed = await waapWallet.signPersonalMessage(new TextEncoder().encode(minted.message));
+  const session = await authApi<AuthSessionView>('/api/auth/waap/verify', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'sui', challengeId: minted.challengeId, address: sui, signature: signed.signature, message: minted.message }),
+  });
+  showSignedIn(session);
+}
+
+async function signOutStandalone(): Promise<void> {
+  setBusy(true);
+  try {
+    await authApi('/api/auth/logout', { method: 'POST', body: '{}' });
+    hideSignedIn();
+    showChooser(true);
+    applyProviderVisibility();
+    setStatus('Signed out. You can sign in again with a passkey, Brave Wallet, or WaaP.');
+    setBlurb('Sign in on this HTTPS page hosted by Atlas. Passkeys stay in Brave / your device authenticator — this tab never sees a private key or seed phrase.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function bootStandalone(): Promise<boolean> {
+  bindChooser();
+  document.getElementById('btn-signout')?.addEventListener('click', () => {
+    void signOutStandalone().catch((error: unknown) => setStatus(error instanceof Error ? error.message : String(error), 'err'));
+  });
+  applyProviderVisibility();
+  try {
+    const session = await authApi<AuthSessionView>('/api/auth/session');
+    if (session.signedIn) {
+      showSignedIn(session);
+      return true;
+    }
+  } catch {
+    // Fall through and show the chooser.
+  }
+  hideSignedIn();
+  showChooser(true);
+  if (isExtensionMode() && !extensionRuntimeAvailable()) {
+    setStatus('The extension is not available in this tab, so this page will sign you in on Atlas directly. Choose a method below.');
+  } else {
+    setStatus('Choose a sign-in method. Passkeys work in Brave without the extension.');
+  }
+  return false;
 }
 
 function feature(wallet: { features?: Record<string, FeatureFn> }, names: string[]): FeatureFn {
@@ -319,6 +633,10 @@ async function createPasskey(): Promise<void> {
   setBusy(true);
   setStatus('Create a passkey in Brave… approve the browser prompt.');
   try {
+    if (isStandaloneMode()) {
+      await standalonePasskey('create');
+      return;
+    }
     let signer: PasskeyKeypair;
     try {
       signer = await PasskeyKeypair.getPasskeyInstance(makePasskeyProvider(false));
@@ -339,6 +657,10 @@ async function signInPasskey(): Promise<void> {
   setBusy(true);
   setStatus('Touch or approve your existing passkey…');
   try {
+    if (isStandaloneMode()) {
+      await standalonePasskey('assert');
+      return;
+    }
     const provider = makePasskeyProvider(true);
     const first = await PasskeyKeypair.signAndRecover(provider, recoverMessageBytes(0));
     setStatus('One more passkey approval to recover your unique Sui address…');
@@ -368,6 +690,10 @@ async function connectWallet(): Promise<void> {
   setBusy(true);
   const detected = renderWalletStatus();
   try {
+    if (isStandaloneMode()) {
+      await standaloneBraveWallet();
+      return;
+    }
     if (detected.suiWallets.length === 0) {
       setStatus(detected.status, 'err');
       showChooser(true);
@@ -414,6 +740,10 @@ async function connectWaap(): Promise<void> {
     passkeyCredentialIdB64 = undefined;
     const evm = handle.evmAddress?.();
     const evmNote = evm ? ` EVM ${evm.slice(0, 8)}… is available for ENS.` : '';
+    if (isStandaloneMode()) {
+      await standaloneWaap();
+      return;
+    }
     await helloExtension();
     setStatus(`WaaP connected as ${accounts[0].address.slice(0, 10)}…${evmNote}`, 'ok');
     setBlurb('WaaP holds keys in the official human.tech iframe. EVM signs ENS / EIP-191 / EIP-712; Sui signs USDC send_funds. Nothing is signed until you approve it.');
@@ -534,6 +864,10 @@ async function connectSolana(): Promise<void> {
   try {
     const detected = detectBraveSolana(window);
     const provider = detected.provider;
+    if (isStandaloneMode()) {
+      await standaloneSolana();
+      return;
+    }
     if (!provider) {
       throw new Error('Brave Wallet Solana was not found. Open Brave Wallet and enable Solana, then retry.');
     }
@@ -584,16 +918,31 @@ async function main(): Promise<void> {
     return;
   }
 
-  const extId = params().get('extId') ?? '';
-  const state = params().get('state') ?? '';
   const action = params().get('action') ?? 'login';
 
-  if (!extId || !state) {
-    setStatus('Open this page from the Sui USDC extension (it supplies a one-time login state).', 'err');
-    return;
-  }
-  if (typeof chrome === 'undefined' || !chrome.runtime?.connect) {
-    setStatus('The Sui USDC extension is not installed in this browser, or this origin is not listed in externally_connectable.', 'err');
+  if (isStandaloneMode()) {
+    const alreadySignedIn = await bootStandalone();
+    if (alreadySignedIn) return;
+    if (action === 'passkey-create') {
+      await createPasskey();
+      return;
+    }
+    if (action === 'passkey-signin') {
+      await signInPasskey();
+      return;
+    }
+    if (action === 'wallet' || action === 'brave-wallet') {
+      await connectWallet();
+      return;
+    }
+    if (action === 'waap') {
+      await connectWaap();
+      return;
+    }
+    if (action === 'solana' || action === 'brave-solana') {
+      await connectSolana();
+      return;
+    }
     return;
   }
 

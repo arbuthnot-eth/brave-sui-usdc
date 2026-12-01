@@ -40,7 +40,11 @@ export function bridgePageHtml(): string {
       .status { margin-top: 18px; font-size: 14px; }
       .ok { color: #3ee0b0; }
       .err { color: #ff6b7a; }
-      #wallet-status { margin: 0; font-size: 12px; }
+      #wallet-status, #provider-notes { margin: 0; font-size: 12px; }
+      #signed-in { display: grid; gap: 10px; margin-top: 6px; }
+      #signed-in[hidden] { display: none; }
+      #signed-in-label { margin: 0; font-size: 15px; font-weight: 650; }
+      #signed-in-detail { margin: 0; }
     </style>
   </head>
   <body>
@@ -56,6 +60,12 @@ export function bridgePageHtml(): string {
         <button type="button" class="btn-secondary" id="btn-solana">Connect Brave Solana</button>
         <p id="wallet-status" class="hint"></p>
         <button type="button" class="btn-secondary" id="btn-waap">Continue with WaaP</button>
+        <p id="provider-notes" class="hint"></p>
+      </div>
+      <div id="signed-in" hidden>
+        <p id="signed-in-label" class="ok"></p>
+        <p id="signed-in-detail" class="hint"></p>
+        <button type="button" class="btn-secondary" id="btn-signout">Sign out</button>
       </div>
       <div id="status" class="status">Loading…</div>
     </div>
