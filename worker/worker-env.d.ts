@@ -28,6 +28,7 @@ interface Env {
   AI?: { run: (model: string, input: unknown) => Promise<unknown> };
   OPENROUTER_API_KEY?: string;
   STRAWMAN_AGENTS?: DurableObjectNamespace;
+  SHIELD_DIRECTOR?: DurableObjectNamespace;
   X402_PAY_TO?: string;
   ATLAS_DISABLED_FLAGS?: string;
 }

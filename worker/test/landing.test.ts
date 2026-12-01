@@ -23,6 +23,18 @@ describe('Brave Shield Agents landing', () => {
     expect(html).toContain('id="amount"');
     expect(html).toContain('\u0430lice.eth');
     expect(html).toContain('>Inspect<');
+    expect(html).toContain('Shield Mission');
+    expect(html).toContain('Director Vale');
+    expect(html).toContain('id="mission-brief"');
+    expect(html).toContain('check this transfer to alice.eth for 50 USDC on Sui');
+    expect(html).toContain('data-agent="vale"');
+    expect(html).toContain('data-agent="wren"');
+    expect(html).toContain('data-agent="ives"');
+    expect(html).toContain('data-agent="mora"');
+    expect(html).toContain('data-agent="pritchard"');
+    expect(html).toContain('data-agent="quinn"');
+    expect(html).toContain('>Run mission<');
+    expect(html.toLowerCase()).not.toMatch(/marvel|s\.h\.i\.e\.l\.d|coulson|fury|hydra|fitzsimmons/);
     expect(html).toContain('Zero-Fee Sui USDC');
     expect(html).toContain('Native C++/Rust Firewall');
     expect(html).toContain('Cloudflare Edge Ledger');
@@ -60,7 +72,9 @@ describe('Brave Shield Agents landing', () => {
     const body = await js.text();
     expect(body).toContain('POST');
     expect(body).toContain('/api/tx/inspect');
+    expect(body).toContain('/api/shield/mission');
     expect(body).toContain('/api/cf/edge-status');
+    expect(body.toLowerCase()).not.toMatch(/marvel|s\.h\.i\.e\.l\.d|coulson/);
     expect(body).toContain('0x8f3a1c2e9b74d056a0e18c4f27b9d3a1c6e5f8024b17d9c0a3e6f1b248c5d79e');
     expect(body).not.toContain('"sender": "0x1"');
     expect(body).not.toContain('/api/v1/flags');

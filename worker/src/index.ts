@@ -44,6 +44,9 @@
  *   POST /api/memory/remember
  *   POST /api/memory/recall
  *   POST /api/memory/forget
+ *   GET  /api/shield/roster   — Director Vale and specialist roster
+ *   POST /api/shield/mission  — coordinated Shield mission (never auto-signs)
+ *   GET  /api/shield/mission/:id
  *   POST /api/providers/register — self-hosted open-weights x402 hosts (ToS-guarded)
  *   GET  /api/cf/edge-status — colo, SQLite DO, alarms, KV, Workers AI Gemma
  *   GET  /api/v1/flags and /api/flags — feature flags + rollback criteria
@@ -103,6 +106,8 @@ import { proxyGetBlob, proxyPublish, type WalrusNetwork } from './walrus-proxy';
 import { aiBackendMode, handleAiChat } from './ai-chat';
 import { handleX402 } from './x402';
 import { routeStrawmanAgent, strawmanRuntimeEnabled, StrawmanAgentDO } from './strawman-agent-do';
+import { ShieldDirectorDO } from './shield-director-do';
+import { handleShieldRoutes } from './shield-mission';
 import { handleEdgeStatus } from './edge-plane';
 import {
   attachAtlasHeaders,
@@ -130,7 +135,7 @@ import { braveShieldAgentsLandingHtml, LANDING_HEADERS, SHIELD_CONSOLE_HEADERS, 
 import { UnsafeUrlError } from '../../src/shared/safe-https';
 import { ATLAS_API_VERSION, ATLAS_LEGACY_SERVICE, ATLAS_NAME, ATLAS_SERVICE } from '../../src/shared/atlas';
 
-export { StrawmanAgentDO };
+export { StrawmanAgentDO, ShieldDirectorDO };
 
 const PAGE_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
@@ -438,6 +443,9 @@ async function handleFetch(request: Request, env: Env): Promise<Response> {
 
     const memoryResponse = await handleMemoryRoutes(request, env, corsHeaders(origin, env, 'GET, HEAD, POST, OPTIONS'));
     if (memoryResponse) return memoryResponse;
+
+    const shieldResponse = await handleShieldRoutes(request, env, corsHeaders(origin, env, 'GET, HEAD, POST, OPTIONS'));
+    if (shieldResponse) return shieldResponse;
 
     if (request.method === 'POST' && url.pathname === '/api/agent/register') {
       if (origin && !isAllowedApiOrigin(origin, env)) return json({ ok: false, error: 'Origin not allowed.' }, 403, origin, env);

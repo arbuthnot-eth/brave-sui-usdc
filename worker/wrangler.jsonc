@@ -43,6 +43,10 @@
       {
         "name": "STRAWMAN_AGENTS",
         "class_name": "StrawmanAgentDO"
+      },
+      {
+        "name": "SHIELD_DIRECTOR",
+        "class_name": "ShieldDirectorDO"
       }
     ]
   },
@@ -50,6 +54,10 @@
     {
       "tag": "v1-strawman-agent-do",
       "new_sqlite_classes": ["StrawmanAgentDO"]
+    },
+    {
+      "tag": "v2-shield-director-do",
+      "new_sqlite_classes": ["ShieldDirectorDO"]
     }
   ]
 }

@@ -208,6 +208,104 @@ export const SHIELD_CONSOLE_JS = `(() => {
   });
 
   $("inspect-btn")?.addEventListener("click", () => { void runInspect(); });
+
+  const AGENT_LABELS = {
+    allow: "Allow",
+    warn: "Review",
+    block: "Block",
+    ok: "Clear",
+    skipped: "Skipped",
+    error: "Error",
+    idle: "Idle",
+    running: "Running"
+  };
+
+  function stampFor(status) {
+    return AGENT_LABELS[status] || status || "Idle";
+  }
+
+  function setAgentRow(id, status, summary) {
+    const row = document.querySelector('[data-agent="' + id + '"]');
+    if (!row) return;
+    row.dataset.status = status || "idle";
+    const stamp = row.querySelector("[data-stamp]");
+    if (stamp) stamp.textContent = stampFor(status);
+    const detail = row.querySelector(".who span");
+    if (detail && summary) detail.textContent = summary;
+  }
+
+  function resetRoster() {
+    document.querySelectorAll("[data-agent]").forEach((row) => {
+      const id = row.getAttribute("data-agent");
+      const defaults = {
+        vale: "Director — coordinates the mission and never signs.",
+        wren: "Name and identity — ENS, SuiNS, and homoglyph checks.",
+        ives: "Threat analyst — poisoning, known-bad lists, memory recall.",
+        mora: "Tech specialist — transaction decode and Sui dry-run.",
+        pritchard: "Memory handler — writes findings when permitted.",
+        quinn: "Communications — optional advisory briefing."
+      };
+      setAgentRow(id, "running", defaults[id]);
+    });
+  }
+
+  async function runMission() {
+    const btn = $("mission-btn");
+    const result = $("mission-result");
+    const raw = $("mission-raw");
+    if (btn) btn.disabled = true;
+    setText("mission-btn-label", "Running…");
+    resetRoster();
+    try {
+      const brief = (($("mission-brief") && $("mission-brief").value) || "").trim()
+        || "check this transfer to alice.eth for 50 USDC on Sui";
+      const res = await fetch("/api/shield/mission", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          brief: brief,
+          useDemoSender: true,
+          knownAddresses: [KNOWN],
+          remember: false,
+          reason: false
+        })
+      });
+      const data = await res.json();
+      const verdict = data.verdict || "block";
+      const score = typeof data.riskScore === "number" ? data.riskScore : 0;
+      if (result) {
+        result.hidden = false;
+        result.dataset.verdict = verdict === "warn" ? "require-step-up" : verdict;
+      }
+      setText("mission-badge", verdictLabel(verdict === "warn" ? "require-step-up" : verdict));
+      setText("mission-risk", String(score));
+      const bar = $("mission-risk-bar");
+      if (bar) bar.style.width = Math.max(4, Math.min(100, score)) + "%";
+      setText("mission-summary", data.summary || data.error || "Mission finished.");
+      setText(
+        "mission-approval",
+        (data.humanApproval && data.humanApproval.reason) ||
+          "Human approval required. This Worker never auto-signs USDC transfers."
+      );
+      for (const agent of data.agents || []) {
+        setAgentRow(agent.id, agent.status, agent.summary);
+      }
+      if (raw) raw.textContent = JSON.stringify(data, null, 2);
+    } catch (err) {
+      if (result) {
+        result.hidden = false;
+        result.dataset.verdict = "block";
+      }
+      setText("mission-badge", "Error");
+      setText("mission-risk", "—");
+      setText("mission-summary", err instanceof Error ? err.message : "Mission failed.");
+    } finally {
+      if (btn) btn.disabled = false;
+      setText("mission-btn-label", "Run mission");
+    }
+  }
+
+  $("mission-btn")?.addEventListener("click", () => { void runMission(); });
   applyPreset("safe");
   void loadStatus();
 })();
@@ -520,6 +618,42 @@ export function braveShieldAgentsLandingHtml(): string {
     footer nav { display: flex; gap: 16px; }
     footer a { color: var(--quiet); transition: color .15s ease; }
     footer a:hover { color: var(--muted); }
+
+    .mission { margin-top: 18px; }
+    .roster {
+      list-style: none;
+      margin: 0 0 4px;
+      padding: 0;
+    }
+    .agent {
+      display: grid;
+      grid-template-columns: 8px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+    }
+    .agent:first-child { border-top: 0; }
+    .agent .dot { margin-top: 5px; }
+    .agent[data-status="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(61,214,140,.12); }
+    .agent[data-status="warn"] .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(240,180,41,.12); }
+    .agent[data-status="block"], .agent[data-status="error"] { }
+    .agent[data-status="block"] .dot, .agent[data-status="error"] .dot { background: var(--bad); box-shadow: 0 0 0 3px rgba(255,107,107,.12); }
+    .agent[data-status="skipped"] .dot, .agent[data-status="idle"] .dot, .agent[data-status="running"] .dot { background: var(--quiet); }
+    .agent .who { min-width: 0; }
+    .agent .who strong { display: block; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+    .agent .who span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .agent .stamp {
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: var(--quiet);
+      padding-top: 2px;
+    }
+    .brief-field { margin-bottom: 14px; }
+    .brief-field input { font: 13px/1.4 var(--sans); }
+
     @media (max-width: 680px) {
       .wrap { width: min(760px, calc(100% - 32px)); }
       .hero { padding: 44px 0 28px; }
@@ -590,6 +724,40 @@ export function braveShieldAgentsLandingHtml(): string {
         <details>
           <summary>Raw response</summary>
           <pre id="inspect-raw"></pre>
+        </details>
+      </div>
+    </section>
+
+
+    <section class="card mission" aria-labelledby="mission-title">
+      <h2 id="mission-title">Shield Mission</h2>
+      <div class="field brief-field">
+        <label for="mission-brief">Brief</label>
+        <input id="mission-brief" name="mission-brief" type="text" spellcheck="false" autocomplete="off" value="check this transfer to alice.eth for 50 USDC on Sui" />
+      </div>
+      <p class="hint">Director Vale sends the brief to specialists in parallel. Each one reports findings. Nothing is signed.</p>
+      <button type="button" class="primary" id="mission-btn"><span id="mission-btn-label">Run mission</span></button>
+      <ul class="roster" id="mission-roster" aria-label="Specialist team">
+        <li class="agent" data-agent="vale" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Vale</strong><span>Director — coordinates the mission and never signs.</span></div><div class="stamp" data-stamp>Idle</div></li>
+        <li class="agent" data-agent="wren" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Wren</strong><span>Name and identity — ENS, SuiNS, and homoglyph checks.</span></div><div class="stamp" data-stamp>Idle</div></li>
+        <li class="agent" data-agent="ives" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Ives</strong><span>Threat analyst — poisoning, known-bad lists, memory recall.</span></div><div class="stamp" data-stamp>Idle</div></li>
+        <li class="agent" data-agent="mora" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Mora</strong><span>Tech specialist — transaction decode and Sui dry-run.</span></div><div class="stamp" data-stamp>Idle</div></li>
+        <li class="agent" data-agent="pritchard" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Pritchard</strong><span>Memory handler — writes findings when permitted.</span></div><div class="stamp" data-stamp>Idle</div></li>
+        <li class="agent" data-agent="quinn" data-status="idle"><span class="dot" aria-hidden="true"></span><div class="who"><strong>Quinn</strong><span>Communications — optional advisory briefing.</span></div><div class="stamp" data-stamp>Idle</div></li>
+      </ul>
+      <div class="result" id="mission-result" hidden>
+        <div class="verdict-row">
+          <span class="badge" id="mission-badge">Allow</span>
+          <div class="risk">
+            <span>Risk</span><strong id="mission-risk">—</strong>
+            <div class="bar"><i id="mission-risk-bar"></i></div>
+          </div>
+        </div>
+        <p class="note" id="mission-summary"></p>
+        <p class="note" id="mission-approval">Human approval required. This Worker never auto-signs USDC transfers.</p>
+        <details>
+          <summary>Mission trace</summary>
+          <pre id="mission-raw"></pre>
         </details>
       </div>
     </section>
