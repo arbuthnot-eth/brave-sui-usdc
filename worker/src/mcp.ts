@@ -25,6 +25,7 @@ import { challengeFor, merchantFor, parseX402Network } from './x402';
 import { quoteToMcpSummary, parseQuoteBody } from './rentals';
 import { catalogGoogleStrawman, quoteGoogleStrawman } from '../../src/shared/google-strawman';
 import { callMemoryTool } from './memory-agent';
+import { runShieldMission, saveMission, type ShieldMissionRequest } from './shield-mission';
 
 export const MCP_TOOLS = [
   {
@@ -156,6 +157,25 @@ export const MCP_TOOLS = [
         query: { type: 'string' },
         kind: { type: 'string' },
         namespace: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'shield_mission' as const,
+    description: 'Start a coordinated Brave Shield Agents mission. Director Vale fans the brief out to Wren (ENS/SuiNS and homoglyphs), Ives (poisoning, denylist, memory recall), Mora (transaction decode and optional Sui dry-run), Pritchard (Walrus memory write when APPEND_MEMORY is present), and optionally Quinn (Workers AI briefing). Returns a single allow/warn/block verdict with each agent’s evidence. Never auto-signs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brief: { type: 'string', description: 'Natural-language brief, e.g. "check this transfer to alice.eth for 50 USDC on Sui"' },
+        recipient: { type: 'string' },
+        amount: { type: 'string', description: 'USDC amount, e.g. "50" or "1.00"' },
+        sender: { type: 'string' },
+        network: { type: 'string', description: 'mainnet (default) or testnet' },
+        knownAddresses: { type: 'array', items: { type: 'string' } },
+        txBytes: { type: 'string', description: 'Optional base64 transaction bytes for a Sui dry-run' },
+        remember: { type: 'boolean', description: 'Write findings to Shield memory when APPEND_MEMORY is present. Defaults to true if a cap is provided.' },
+        reason: { type: 'boolean', description: 'Opt in to an advisory Workers AI briefing from Quinn. Never overrides the deterministic verdict.' },
+        useDemoSender: { type: 'boolean' },
       },
     },
   },
@@ -424,6 +444,20 @@ async function callMcpTool(
     case 'memory_recall':
     case 'memory_forget':
       return callMemoryTool(name, args, request, env);
+    case 'shield_mission': {
+      const report = await runShieldMission({
+        body: args as ShieldMissionRequest,
+        request,
+        env,
+      });
+      saveMission(report);
+      return {
+        ok: true,
+        summary: `${report.verdict}: ${report.summary}`,
+        report,
+        autoSign: false,
+      };
+    }
     case 'draft_zero_fee_usdc_send': {
       const to = String(strArgs.to ?? '').trim();
       const amount = parseDraftAmount(strArgs.amount);

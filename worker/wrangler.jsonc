@@ -24,6 +24,9 @@
     "binding": "ASSETS",
     "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/shield-console.js", "/health", "/metrics", "/pay*", "/demo/*", "/api/*"]
   },
+  "vars": {
+    "WALRUS_PUBLISHER_URL": "https://walrus-testnet-publisher.nodes.guru"
+  },
   "ai": {
     "binding": "AI"
   },
@@ -43,6 +46,10 @@
       {
         "name": "STRAWMAN_AGENTS",
         "class_name": "StrawmanAgentDO"
+      },
+      {
+        "name": "SHIELD_DIRECTOR",
+        "class_name": "ShieldDirectorDO"
       }
     ]
   },
@@ -50,6 +57,10 @@
     {
       "tag": "v1-strawman-agent-do",
       "new_sqlite_classes": ["StrawmanAgentDO"]
+    },
+    {
+      "tag": "v2-shield-director-do",
+      "new_sqlite_classes": ["ShieldDirectorDO"]
     }
   ]
 }

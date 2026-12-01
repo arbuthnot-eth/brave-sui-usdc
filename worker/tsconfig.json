@@ -28,6 +28,11 @@
     "src/mcp.ts",
     "src/mvr.ts",
     "src/tx-inspect.ts",
+    "src/shield-mission.ts",
+    "src/shield-director-do.ts",
+    "src/memory-agent.ts",
+    "src/memory-store.ts",
+    "src/landing.ts",
     "worker-env.d.ts"
   ]
 }

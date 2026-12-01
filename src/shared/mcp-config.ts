@@ -27,6 +27,7 @@ export const MCP_TOOL_NAMES = [
   'memory_remember',
   'memory_recall',
   'memory_forget',
+  'shield_mission',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

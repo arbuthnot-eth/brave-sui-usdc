@@ -31,7 +31,8 @@ describe('MCP JSON-RPC 2.0', () => {
     expect(body.tools).toContain('memory_remember');
     expect(body.tools).toContain('memory_recall');
     expect(body.tools).toContain('memory_forget');
-    expect(body.tools).toHaveLength(12);
+    expect(body.tools).toContain('shield_mission');
+    expect(body.tools).toHaveLength(13);
     expect(body.tos.toLowerCase()).toMatch(/does not proxy/);
   });
 
@@ -58,6 +59,7 @@ describe('MCP JSON-RPC 2.0', () => {
       'memory_remember',
       'memory_recall',
       'memory_forget',
+      'shield_mission',
     ]);
   });
 
