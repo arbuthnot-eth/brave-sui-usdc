@@ -219,7 +219,28 @@ export async function handleCreatorDiscover(urlRaw: string, env: Env, selfOrigin
   return { ok: true, discovery: { ...discovery, recipientAddress: resolvedAddress ?? discovery.recipientAddress }, resolvedAddress };
 }
 
+export function payOpenLinkHtml(origin: string): string {
+  const example = buildPayLink({ to: DEMO_RECIPIENT, amount: '0.50', memo: 'Thanks for the essay', network: 'mainnet' }, origin);
+  const body = `
+    <div class="card" data-waap-page="pay-open">
+      <span class="badge">Atlas Pay Link · $0.00 Gas Sponsored</span>
+      <h1>Open a Brave Shield Agents pay link</h1>
+      <p>This page opens a zero-fee Sui USDC payment request. Nothing is signed until you approve it in WaaP or the Brave Shield Agents extension.</p>
+      <p>To request a payment, open a link that includes a recipient and an amount, such as <code>/pay?to=vitalik.eth&amp;amount=0.50</code>. You can also start from the creator demo and use a preset tip button.</p>
+      <div class="actions">
+        <a class="btn" href="${escapeHtml(example)}">Open a 0.50 USDC example</a>
+        <a class="btn-secondary btn" href="${escapeHtml(new URL('/demo/creator', origin).toString())}">View creator demo</a>
+      </div>
+    </div>`;
+  return page('Brave Shield Agents Pay Link', body, '<meta name="description" content="Open a zero-fee Sui USDC pay link. Add a recipient and amount, or start from the creator demo." />');
+}
+
 export async function handlePayPage(requestUrl: URL, env: Env): Promise<{ html: string; status: number }> {
+  const to = (requestUrl.searchParams.get('to') ?? requestUrl.searchParams.get('recipient') ?? '').trim();
+  const amount = (requestUrl.searchParams.get('amount') ?? '').trim();
+  if (!to && !amount) {
+    return { html: payOpenLinkHtml(requestUrl.origin), status: 200 };
+  }
   try {
     const params = parsePayLinkInput({
       to: requestUrl.searchParams.get('to') ?? '',

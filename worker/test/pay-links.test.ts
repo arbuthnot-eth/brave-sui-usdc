@@ -73,6 +73,25 @@ describe('creator demo, pay links, and WaaP pages', () => {
     expect(bad.code).toBe('NAME_REJECTED');
   });
 
+  it('serves a friendly open-a-pay-link page when /pay has no payment params', async () => {
+    const res = await worker.fetch(new Request('https://sui-usdc-worker.test/pay'), env);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Open a Brave Shield Agents pay link');
+    expect(html).toContain('/pay?to=vitalik.eth&amp;amount=0.50');
+    expect(html).toContain('/demo/creator');
+    expect(html).toContain('/bridge.js');
+    expect(html).not.toContain('class="err"');
+
+    const head = await worker.fetch(new Request('https://sui-usdc-worker.test/pay', { method: 'HEAD' }), env);
+    expect(head.status).toBe(200);
+
+    const incomplete = await worker.fetch(new Request('https://sui-usdc-worker.test/pay?to=vitalik.eth'), env);
+    expect(incomplete.status).toBe(400);
+    const bad = await incomplete.text();
+    expect(bad).toContain('An amount is required.');
+  });
+
   it('discovers the local /demo/creator page without a self-fetch', async () => {
     const res = await worker.fetch(
       new Request('https://sui-usdc-worker.test/api/creator/discover?url=https://sui-usdc-worker.test/demo/creator'),

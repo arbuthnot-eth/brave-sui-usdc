@@ -24,6 +24,9 @@
     "binding": "ASSETS",
     "run_worker_first": ["/", "/waap-bridge", "/auth-bridge", "/bridge.js", "/shield-console.js", "/health", "/metrics", "/pay*", "/demo/*", "/api/*"]
   },
+  "vars": {
+    "WALRUS_PUBLISHER_URL": "https://walrus-testnet-publisher.nodes.guru"
+  },
   "ai": {
     "binding": "AI"
   },
