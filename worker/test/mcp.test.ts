@@ -28,7 +28,10 @@ describe('MCP JSON-RPC 2.0', () => {
     expect(body.protocol).toBe('mcp');
     expect(body.tools).toContain('ens_lookup_address');
     expect(body.tools).toContain('mvr_resolve_contract');
-    expect(body.tools).toHaveLength(9);
+    expect(body.tools).toContain('memory_remember');
+    expect(body.tools).toContain('memory_recall');
+    expect(body.tools).toContain('memory_forget');
+    expect(body.tools).toHaveLength(12);
     expect(body.tos.toLowerCase()).toMatch(/does not proxy/);
   });
 
@@ -52,6 +55,9 @@ describe('MCP JSON-RPC 2.0', () => {
       'list_ambassador_bounties',
       'prepare_ambassador_payout',
       'mvr_resolve_contract',
+      'memory_remember',
+      'memory_recall',
+      'memory_forget',
     ]);
   });
 

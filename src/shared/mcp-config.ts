@@ -24,6 +24,9 @@ export const MCP_TOOL_NAMES = [
   'list_ambassador_bounties',
   'prepare_ambassador_payout',
   'mvr_resolve_contract',
+  'memory_remember',
+  'memory_recall',
+  'memory_forget',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

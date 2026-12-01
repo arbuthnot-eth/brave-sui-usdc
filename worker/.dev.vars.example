@@ -16,3 +16,19 @@
 
 # SUI_GRPC_URL_MAINNET=https://fullnode.mainnet.sui.io:443
 # SUI_GRPC_URL_TESTNET=https://fullnode.testnet.sui.io:443
+
+# AES-GCM key for Shield memory envelopes written to Walrus (public blobs).
+# Falls back to AGENT_STORE_KEY when unset. Without either, Walrus memory
+# writes are refused and the in-memory store is used for tests.
+# MEMORY_ENCRYPTION_KEY=
+
+# Optional MemWal (Walrus Memory) testnet account from https://dev.memwal.ai
+# Mainnet is disabled until explicitly approved. Never commit these values.
+# MEMWAL_ACCOUNT_ID=
+# MEMWAL_PRIVATE_KEY=
+# MEMWAL_SERVER_URL=https://relayer.dev.memwal.ai
+# MEMWAL_NAMESPACE=shield
+# MEMWAL_NETWORK=testnet
+
+# Must stay unset/false unless mainnet Walrus writes are explicitly approved.
+# WALRUS_ALLOW_MAINNET=false
